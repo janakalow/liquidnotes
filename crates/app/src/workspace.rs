@@ -2,29 +2,36 @@
 
 use crate::{
     app::{App, Drag},
+    formatting::{self, Part},
     theme,
 };
 use eframe::egui::{
     self, epaint::CubicBezierShape, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Painter,
     Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
 };
-use liquidnote_core::{Card, CardKind, History, Id, Project};
+use liquidnote_core::{Card, CardKind, Format, History, Id, Project, Style};
 use liquidnote_pdf::RenderRequest;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 pub const CARD_WIDTH: f32 = 280.0;
 const PAD: f32 = 12.0;
-const FONT: f32 = 14.0;
 const SMALL: f32 = 11.5;
+/// More characters than a source line ever has.
+const LABEL: usize = 80;
 const MIN_ZOOM: f32 = 0.15;
 const MAX_ZOOM: f32 = 3.0;
 const HALO: f32 = 10.0;
 
-struct Editing {
-    id: Id,
+pub struct Editing {
+    pub id: Id,
     /// The project before editing began, for undo.
     before: Project,
     focused: bool,
+    /// Where the text cursor or selection is, in characters.
+    pub part: Part,
+    pub range: Range<usize>,
+    /// Style chosen for what is typed next.
+    pub typing: Option<Style>,
 }
 
 pub struct WorkspaceView {
@@ -34,7 +41,9 @@ pub struct WorkspaceView {
     size: Vec2,
     cards: Vec<Id>,
     link: Option<Id>,
-    editing: Option<Editing>,
+    pub editing: Option<Editing>,
+    /// Where the formatting bar is on screen.
+    pub bar: Rect,
 }
 
 impl Default for WorkspaceView {
@@ -47,6 +56,7 @@ impl Default for WorkspaceView {
             cards: vec![],
             link: None,
             editing: None,
+            bar: Rect::NOTHING,
         }
     }
 }
@@ -63,8 +73,8 @@ struct Contents {
 
 fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
     let width = c.w - 2.0 * PAD;
-    let lay = |text: String, size: f32, color| {
-        ctx.fonts_mut(|f| f.layout(text, FontId::proportional(size), color, width))
+    let lay = |text: &str, format: &Format, color| {
+        ctx.fonts_mut(|f| f.layout_job(formatting::job(text, format, 1.0, color, width)))
     };
     let mut y = PAD;
     let mut out = Contents {
@@ -78,7 +88,7 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
     match &c.kind {
         CardKind::Note => {}
         CardKind::Quote { text, .. } => {
-            let g = lay(text.clone(), FONT, theme::INK);
+            let g = lay(text, &c.quote_format, theme::INK);
             let h = g.size().y;
             out.quote = Some((y, g));
             y += h + 5.0;
@@ -93,7 +103,8 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
     if let Some(s) = c.source() {
         let title = p.document(s.doc).map_or("Missing document", |d| &d.title);
         let short: String = title.chars().take(34).collect();
-        let g = lay(format!("{short}, p. {}", s.first_page() + 1), SMALL, theme::MUTED);
+        let label = format!("{short}, p. {}", s.first_page() + 1);
+        let g = lay(&label, &small(), theme::MUTED);
         let h = g.size().y;
         out.source = Some((y, g));
         y += h;
@@ -104,11 +115,11 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
     out.note_top = y;
     if !c.note.is_empty() || c.source().is_none() {
         let (text, color) = if c.note.is_empty() {
-            ("Empty note".to_string(), theme::MUTED)
+            ("Empty note", theme::MUTED)
         } else {
-            (c.note.clone(), theme::INK)
+            (c.note.as_str(), theme::INK)
         };
-        let g = lay(text, FONT, color);
+        let g = lay(text, &c.note_format, color);
         y += g.size().y;
         out.note = Some((out.note_top, g));
     }
@@ -116,20 +127,16 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
     out
 }
 
-/// Draw text laid out at normal size at another zoom, keeping its line breaks.
-fn paint_text(p: &Painter, at: Pos2, g: &egui::Galley, size: f32, zoom: f32, color: Color32) {
-    if size * zoom < 3.0 {
-        // Too small to read: show where the lines are.
-        for r in &g.rows {
-            let r = Rect::from_min_size(at + r.pos.to_vec2() * zoom, r.row.size * zoom);
-            p.rect_filled(r.shrink2(vec2(0.0, r.height() * 0.3)), 0.0, theme::wash(color, 0.3));
-        }
-        return;
-    }
-    for r in &g.rows {
-        let font = FontId::proportional(size * zoom);
-        p.text(at + r.pos.to_vec2() * zoom, Align2::LEFT_TOP, r.row.text(), font, color);
-    }
+/// An editor that looks like the card's own text.
+fn frameless(edit: egui::TextEdit<'_>, width: f32) -> egui::TextEdit<'_> {
+    edit.margin(0.0).frame(egui::Frame::NONE).desired_rows(1).desired_width(width)
+}
+
+/// The format of the line that names an excerpt's source.
+fn small() -> Format {
+    let mut f = Format::default();
+    f.apply(LABEL, 0..LABEL, |s| s.size = SMALL);
+    f
 }
 
 impl WorkspaceView {
@@ -139,13 +146,16 @@ impl WorkspaceView {
     fn to_world(&self, pane: Rect, p: Pos2) -> Vec2 {
         (p - pane.min) / self.zoom + self.origin
     }
-    fn card_rect(&self, pane: Rect, c: &Card) -> Rect {
+    pub fn card_rect(&self, pane: Rect, c: &Card) -> Rect {
         Rect::from_min_size(self.to_screen(pane, c.x, c.y), vec2(c.w, c.h) * self.zoom)
     }
 
     pub fn select(&mut self, id: Id) {
         self.cards = vec![id];
         self.link = None;
+    }
+    pub fn selected_cards(&self) -> &[Id] {
+        &self.cards
     }
     pub fn clear_selection(&mut self) {
         self.cards.clear();
@@ -203,12 +213,15 @@ impl WorkspaceView {
     }
 
     pub fn start_editing(&mut self, id: Id, before: Project) {
-        self.editing = Some(Editing { id, before, focused: false });
-    }
-    pub fn stop_editing(&mut self) {
-        if let Some(e) = self.editing.take() {
-            self.cards.retain(|c| *c != e.id);
-        }
+        self.select(id);
+        self.editing = Some(Editing {
+            id,
+            before,
+            focused: false,
+            part: Part::Note,
+            range: 0..0,
+            typing: None,
+        });
     }
     pub fn edit_selected(&mut self, p: &Project) {
         if let [id] = self.cards[..] {
@@ -266,6 +279,7 @@ impl App {
         self.workspace_mouse(&ctx, pane, &response);
         self.paint_workspace(&ctx, &painter, pane);
         self.edit_note(ui, pane);
+        self.format_bar(&ctx, pane);
         self.paint_drag(&ctx, pane);
         self.workspace_buttons(ui, pane);
 
@@ -364,7 +378,8 @@ impl App {
             });
         }
 
-        let mine = r.is_pointer_button_down_on();
+        // A quick tap can press and release within one frame.
+        let mine = r.is_pointer_button_down_on() || r.clicked();
         if mine && middle {
             self.drag = Some(Drag::PanWorkspace);
         } else if mine && pressed {
@@ -535,8 +550,8 @@ impl App {
 
             let parts = contents(ctx, &self.project, c);
             let at = |y: f32| r.min + vec2(PAD, y) * zoom;
-            if let Some((y, g)) = &parts.quote {
-                paint_text(painter, at(*y), g, FONT, zoom, theme::INK);
+            if let (Some((y, g)), true) = (&parts.quote, editing != Some(c.id)) {
+                formatting::paint(painter, at(*y), g, &c.quote_format, zoom, theme::INK);
             }
             if let (Some(p), Some(s)) = (parts.picture, c.source()) {
                 let to = Rect::from_min_size(r.min + p.min.to_vec2() * zoom, p.size() * zoom);
@@ -561,7 +576,7 @@ impl App {
                 }
             }
             if let Some((y, g)) = &parts.source {
-                paint_text(painter, at(*y), g, SMALL, zoom, theme::MUTED);
+                formatting::paint(painter, at(*y), g, &small(), zoom, theme::MUTED);
             }
             if let (Some((y, g)), true) = (&parts.note, editing != Some(c.id)) {
                 if c.source().is_some() {
@@ -570,7 +585,7 @@ impl App {
                     painter.hline(across, line, Stroke::new(1.0, theme::EDGE));
                 }
                 let color = if c.note.is_empty() { theme::MUTED } else { theme::INK };
-                paint_text(painter, at(*y), g, FONT, zoom, color);
+                formatting::paint(painter, at(*y), g, &c.note_format, zoom, color);
             }
             if over && !linking && self.drag.is_none() {
                 painter.circle_filled(link_dot(r), 6.0, theme::ACCENT);
@@ -585,43 +600,99 @@ impl App {
 
     fn edit_note(&mut self, ui: &mut egui::Ui, pane: Rect) {
         let Some(e) = &self.workspace.editing else { return };
-        let (id, first) = (e.id, !e.focused);
-        let Some(c) = self.project.card(id) else {
+        let (id, first, typing) = (e.id, !e.focused, e.typing);
+        let Some(c) = self.project.card(id).cloned() else {
             self.workspace.editing = None;
             return;
         };
         let zoom = self.workspace.zoom;
-        let parts = contents(ui.ctx(), &self.project, c);
-        let top =
-            parts.note_top + if c.source().is_some() && c.note.is_empty() { 10.0 } else { 0.0 };
-        let at = self.workspace.to_screen(pane, c.x + PAD, c.y + top);
+        let parts = contents(ui.ctx(), &self.project, &c);
+        let gap = if c.source().is_some() && c.note.is_empty() { 10.0 } else { 0.0 };
+        let top = parts.note_top + gap;
         let width = (c.w - 2.0 * PAD) * zoom;
+        let mut place = |y: f32| {
+            let at = self.workspace.to_screen(pane, c.x + PAD, c.y + y);
+            let room = Rect::from_min_size(at, vec2(width, 8000.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room));
+            child.set_clip_rect(pane);
+            child
+        };
+
+        // The quoted words can be selected and formatted, but not rewritten.
+        let quote_id = egui::Id::unique(("quote", id));
+        let quote = parts.quote.as_ref().map(|(y, _)| {
+            let mut text = c.quote().unwrap_or("");
+            let mut lay = |ui: &egui::Ui, t: &dyn egui::TextBuffer, width: f32| {
+                let job = formatting::job(t.as_str(), &c.quote_format, zoom, theme::INK, width);
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            let edit = egui::TextEdit::multiline(&mut text).id(quote_id).layouter(&mut lay);
+            frameless(edit, width).show(&mut place(*y))
+        });
+
+        let note_id = egui::Id::unique(("note", id));
         let mut text = c.note.clone();
+        let followed = |t: &str| {
+            let mut f = c.note_format.clone();
+            f.follow_edit(&c.note, t, typing);
+            f
+        };
+        let mut lay = |ui: &egui::Ui, t: &dyn egui::TextBuffer, width: f32| {
+            let job = formatting::job(t.as_str(), &followed(t.as_str()), zoom, theme::INK, width);
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
         let edit = egui::TextEdit::multiline(&mut text)
-            .id(egui::Id::unique(("note", id)))
-            .font(FontId::proportional(FONT * zoom))
-            .margin(0.0)
-            .frame(egui::Frame::NONE)
+            .id(note_id)
             .hint_text("Write here")
-            .desired_rows(1)
-            .desired_width(width);
-        let mut child = ui.new_child(
-            egui::UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(width, 4000.0))),
-        );
-        child.set_clip_rect(pane);
-        let r = child.add(edit);
-        if first {
-            r.request_focus();
+            .layouter(&mut lay);
+        let note = frameless(edit, width).show(&mut place(top));
+
+        let changed = text != c.note;
+        if changed {
+            let format = followed(&text);
+            if let Some(c) = self.project.card_mut(id) {
+                (c.note, c.note_format) = (text, format);
+            }
         }
-        if let Some(e) = &mut self.workspace.editing {
-            e.focused = true;
-        }
-        let height = top + r.rect.height() / zoom + PAD;
-        if let Some(c) = self.project.card_mut(id) {
-            c.note = text;
-        }
+        let height = top + note.response.rect.height() / zoom + PAD;
         self.project.set_card_height(id, height);
-        if ui.input(|i| i.key_pressed(Key::Escape)) || (!first && r.lost_focus()) {
+
+        let range = |o: &egui::text_edit::TextEditOutput| {
+            let r = o.cursor_range.map(|r| r.as_sorted_char_range());
+            r.map_or(0..0, |r| r.start.0..r.end.0)
+        };
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.finish_note();
+            return;
+        }
+        let in_quote = quote.as_ref().filter(|q| q.response.has_focus());
+        let now = match in_quote {
+            Some(q) => Some((Part::Quote, range(q))),
+            None => note.response.has_focus().then(|| (Part::Note, range(&note))),
+        };
+        let bar = self.workspace.bar;
+        let Some(e) = &mut self.workspace.editing else { return };
+        e.focused = true;
+        if let Some((part, range)) = now {
+            if changed || part != e.part || range != e.range {
+                e.typing = None;
+            }
+            (e.part, e.range) = (part, range);
+        } else if first {
+            note.response.request_focus();
+        } else if ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| bar.contains(p)) {
+            // Using the bar must not end the edit or lose the selection.
+            let id = if e.part == Part::Quote { quote_id } else { note_id };
+            let range = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(e.range.start),
+                egui::text::CCursor::new(e.range.end),
+            );
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(), id);
+            }
+            ui.memory_mut(|m| m.request_focus(id));
+        } else {
             self.finish_note();
         }
     }

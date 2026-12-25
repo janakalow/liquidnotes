@@ -9,6 +9,19 @@ pub const APP_NAME: &str = "LiquidNote";
 pub const COMMAND: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 pub const ALT: &str = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
 
+/// Where the system keeps a bold font for Chinese and Japanese; first found wins.
+pub const BOLD_EAST_ASIAN_FONTS: &[&str] = if cfg!(target_os = "windows") {
+    &[
+        r"C:\Windows\Fonts\msyhbd.ttc",
+        r"C:\Windows\Fonts\msjhbd.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+    ]
+} else if cfg!(target_os = "macos") {
+    &["/System/Library/Fonts/STHeiti Medium.ttc"]
+} else {
+    &["/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"]
+};
+
 pub fn pick_pdfs() -> Vec<PathBuf> {
     rfd::FileDialog::new().add_filter("PDF documents", &["pdf"]).pick_files().unwrap_or_default()
 }

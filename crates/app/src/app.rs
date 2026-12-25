@@ -1,6 +1,7 @@
 use crate::{
     doc_view::{DocState, Status},
     documents::View,
+    formatting::{self, Change},
     images::Images,
     platform::{self, ALT, COMMAND},
     theme,
@@ -123,6 +124,7 @@ fn start_pdf(ctx: &egui::Context) -> PdfService {
 impl App {
     pub fn new(ctx: &egui::Context, files: Vec<PathBuf>) -> Self {
         theme::apply(ctx);
+        formatting::install_fonts(ctx);
         // Ctrl + and Ctrl - zoom the document here, not the whole interface.
         ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
@@ -186,7 +188,7 @@ impl App {
     }
 
     fn step_history(&mut self, back: bool) {
-        self.workspace.stop_editing();
+        self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         let done = if back {
             self.history.undo(&mut self.project)
         } else {
@@ -550,7 +552,16 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.help = !self.help;
         }
-        if ctx.text_edit_focused() {
+        for (key, change) in
+            [(Key::B, Change::Bold), (Key::I, Change::Italic), (Key::U, Change::Underline)]
+        {
+            if command(key) {
+                self.format(change);
+            }
+        }
+        // Editing can go on without the focus for a moment, as when the
+        // formatting bar is clicked. The keys below must not act then.
+        if ctx.text_edit_focused() || self.workspace.editing.is_some() {
             return;
         }
         if shifted(Key::Z) || command(Key::Y) {
@@ -772,6 +783,7 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Write a note", "Double-click an empty spot, or press N"),
         line("Go to the source", "Double-click an excerpt"),
         line("Add your words to an excerpt", "Select it, then press Enter"),
+        line("Format text", "Select a card for the whole text, or Edit it and select words"),
         line("Link two cards", "Drag from the dot on a card's right edge to another card"),
         line("Group cards", "Drop one beside another; drag it away to separate"),
         line("Move around", "Drag an empty spot, or use the wheel"),

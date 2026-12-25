@@ -365,7 +365,8 @@ impl App {
             )
         });
         let Some(at) = pointer else { return };
-        let mine = r.is_pointer_button_down_on();
+        // A quick tap can press and release within one frame.
+        let mine = r.is_pointer_button_down_on() || r.clicked();
         let d = &self.docs[&id];
         let (page, x, y) = f.locate(d, at);
         let doc_y = d.offsets[page] + y;

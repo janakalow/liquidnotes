@@ -1,3 +1,4 @@
+use crate::format::Format;
 use crate::geom::Rect;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -85,6 +86,11 @@ pub struct Card {
     pub kind: CardKind,
     /// The user's own words, shown on their own or under the excerpt.
     pub note: String,
+    #[serde(default, skip_serializing_if = "Format::is_plain")]
+    pub note_format: Format,
+    /// How the text of a quote is shown. The quoted words never change.
+    #[serde(default, skip_serializing_if = "Format::is_plain")]
+    pub quote_format: Format,
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -97,6 +103,13 @@ pub struct Card {
 impl Card {
     pub fn rect(&self) -> Rect {
         Rect::new(self.x, self.y, self.x + self.w, self.y + self.h)
+    }
+    /// The quoted text, if this is a quote.
+    pub fn quote(&self) -> Option<&str> {
+        match &self.kind {
+            CardKind::Quote { text, .. } => Some(text),
+            _ => None,
+        }
     }
     pub fn source(&self) -> Option<&Anchor> {
         match &self.kind {
@@ -183,7 +196,18 @@ impl Project {
 
     pub fn add_card(&mut self, kind: CardKind, x: f32, y: f32, w: f32) -> Id {
         let id = self.new_id();
-        self.cards.push(Card { id, kind, note: String::new(), x, y, w, h: 60.0, group: None });
+        self.cards.push(Card {
+            id,
+            kind,
+            note: String::new(),
+            note_format: Format::default(),
+            quote_format: Format::default(),
+            x,
+            y,
+            w,
+            h: 60.0,
+            group: None,
+        });
         id
     }
 

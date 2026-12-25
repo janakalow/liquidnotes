@@ -1785,6 +1785,7 @@ name = "liquidnote"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "egui_system_font_provider",
  "liquidnote-core",
  "liquidnote-pdf",
  "rfd",

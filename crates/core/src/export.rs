@@ -47,7 +47,7 @@ fn write_card(out: &mut String, p: &Project, c: &Card) {
     });
     match (&c.kind, cite) {
         (CardKind::Quote { text, .. }, Some(cite)) => {
-            let _ = writeln!(out, "> {text}\n>\n> — {cite}");
+            let _ = writeln!(out, "> {}\n>\n> — {cite}", c.quote_format.markdown(text));
         }
         (CardKind::Area { .. }, Some(cite)) => {
             let _ = writeln!(out, "[Figure from {cite}]");
@@ -58,7 +58,7 @@ fn write_card(out: &mut String, p: &Project, c: &Card) {
         if c.source().is_some() {
             out.push('\n');
         }
-        let _ = writeln!(out, "{}", c.note.trim());
+        let _ = writeln!(out, "{}", c.note_format.markdown(&c.note).trim());
     }
     for l in p.links.iter().filter(|l| l.from == c.id) {
         if let Some(t) = p.card(l.to) {

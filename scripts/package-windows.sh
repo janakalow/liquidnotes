@@ -14,6 +14,7 @@ fi
 cp "target/$target/release/liquidnote.exe" "$out/LiquidNote.exe"
 cp dist/pdfium/bin/pdfium.dll "$out/"
 cp dist/pdfium/LICENSE "$out/licenses/pdfium-binaries.txt"
+cp crates/app/assets/Ubuntu-LICENCE.txt "$out/licenses/Ubuntu-font.txt"
 cp dist/pdfium/licenses/* "$out/licenses/"
 (cd dist && rm -f LiquidNote-windows.zip && python3 -m zipfile -c LiquidNote-windows.zip LiquidNote)
 ls -l dist/LiquidNote-windows.zip

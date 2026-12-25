@@ -3,6 +3,7 @@
 
 pub mod export;
 pub mod fold;
+pub mod format;
 pub mod geom;
 pub mod model;
 pub mod search;
@@ -11,6 +12,7 @@ pub mod text;
 pub mod undo;
 
 pub use fold::{FoldLayout, Segment};
+pub use format::{Format, Style};
 pub use geom::Rect;
 pub use model::*;
 pub use text::{PageText, TextChar, TextPos};

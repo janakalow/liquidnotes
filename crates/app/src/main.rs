@@ -4,6 +4,7 @@
 mod app;
 mod doc_view;
 mod documents;
+mod formatting;
 mod images;
 mod platform;
 mod theme;

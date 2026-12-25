@@ -55,6 +55,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn projects_from_before_formatting_still_open() {
+        let mut p = Project::default();
+        let id = p.add_card(crate::CardKind::Note, 1.0, 2.0, 3.0);
+        p.card_mut(id).unwrap().note = "hello".into();
+        let plain = serde_json::to_string(&p).unwrap();
+        assert!(!plain.contains("format"), "plain cards are saved as they always were");
+        assert_eq!(serde_json::from_str::<Project>(&plain).unwrap(), p);
+
+        p.card_mut(id).unwrap().note_format.apply(5, 1..3, |s| s.size = 20.0);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
     fn a_moved_folder_still_finds_its_pdfs() {
         let root = std::env::temp_dir().join(format!("liquidnote-test-{}", std::process::id()));
         let (a, b) = (root.join("a"), root.join("b"));
