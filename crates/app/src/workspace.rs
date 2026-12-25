@@ -373,10 +373,11 @@ impl App {
     }
 
     fn workspace_mouse(&mut self, ctx: &egui::Context, pane: Rect, r: &egui::Response) {
-        let (pressed, middle, down, shift, pointer, delta) = ctx.input(|i| {
+        let (pressed, pan, down, shift, pointer, delta) = ctx.input(|i| {
             (
                 i.pointer.primary_pressed(),
-                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.button_pressed(egui::PointerButton::Secondary)
+                    || i.pointer.button_pressed(egui::PointerButton::Middle),
                 i.pointer.any_down(),
                 i.modifiers.shift || i.modifiers.command,
                 i.pointer.interact_pos(),
@@ -432,7 +433,7 @@ impl App {
 
         // A quick tap can press and release within one frame.
         let mine = r.is_pointer_button_down_on() || r.clicked();
-        if mine && middle {
+        if mine && pan {
             self.drag = Some(Drag::PanWorkspace);
         } else if mine && pressed {
             self.finish_note();
@@ -470,14 +471,16 @@ impl App {
                 self.drag = Some(Drag::Cards { ids, before, moved: false });
             } else {
                 self.workspace.clear_selection();
-                self.drag = Some(Drag::PanWorkspace);
             }
         }
 
         if down {
             match &mut self.drag {
                 Some(Drag::PanWorkspace) => {
-                    self.workspace.origin -= delta / zoom;
+                    // The way to where the drag began is not part of it.
+                    if !pan {
+                        self.workspace.origin -= delta / zoom;
+                    }
                     ctx.set_cursor_icon(CursorIcon::Grabbing);
                 }
                 Some(Drag::Cards { ids, moved, .. }) => {

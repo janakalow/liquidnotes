@@ -88,6 +88,8 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, edge());
         s.spacing.button_padding = egui::vec2(9.0, 5.0);
         s.spacing.item_spacing.x = 6.0;
+        // Makes the edges between panels easier to catch.
+        s.interaction.resize_grab_radius_side = 8.0;
     });
 }
 

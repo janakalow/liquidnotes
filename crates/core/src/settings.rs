@@ -7,13 +7,15 @@ use std::{fs, io, path::Path, time::Duration};
 #[serde(default)]
 pub struct Settings {
     pub dark: bool,
+    /// Whether the list of documents is open.
+    pub show_list: bool,
     pub autosave: bool,
     pub autosave_minutes: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dark: false, autosave: true, autosave_minutes: 5 }
+        Self { dark: false, show_list: true, autosave: true, autosave_minutes: 5 }
     }
 }
 
@@ -46,7 +48,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("liquidnote-settings-{}", std::process::id()));
         let file = dir.join("settings.json");
         assert_eq!(Settings::load(&file), Settings::default());
-        let s = Settings { dark: true, autosave: false, autosave_minutes: 9 };
+        let s = Settings { dark: true, show_list: false, autosave: false, autosave_minutes: 9 };
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);
         assert_eq!(s.autosave_after(), None);

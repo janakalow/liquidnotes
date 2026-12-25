@@ -16,7 +16,7 @@ fn minutes(n: u32) -> String {
 
 impl App {
     /// Use new preferences at once, and remember them.
-    fn prefer(&mut self, ctx: &egui::Context, new: Settings) {
+    pub fn prefer(&mut self, ctx: &egui::Context, new: Settings) {
         if new == self.settings {
             return;
         }
@@ -27,6 +27,10 @@ impl App {
         if let Some(Err(e)) = platform::settings_file().map(|f| self.settings.save(&f)) {
             self.say(ctx, format!("Your preferences could not be remembered: {e}"));
         }
+    }
+
+    pub fn show_list(&mut self, ctx: &egui::Context, show: bool) {
+        self.prefer(ctx, Settings { show_list: show, ..self.settings.clone() });
     }
 
     /// Shows the mode that a click changes to.

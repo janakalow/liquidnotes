@@ -1817,7 +1817,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "liquidnote"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "arboard",
  "eframe",
@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "liquidnote-core"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "base64",
  "serde",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "liquidnote-pdf"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "liquidnote-core",
  "pdfium-render",

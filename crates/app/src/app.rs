@@ -103,7 +103,6 @@ pub struct App {
     pub active: Option<Id>,
     /// Always draw boxes, even when a drag starts on words.
     pub box_tool: bool,
-    pub show_list: bool,
     pub images: Images,
     pub pictures: Pictures,
     pub paste_keys: PasteKeys,
@@ -173,7 +172,6 @@ impl App {
             views: Vec::new(),
             active: None,
             box_tool: false,
-            show_list: true,
             images: Images::default(),
             pictures: Pictures::default(),
             paste_keys: PasteKeys::default(),
@@ -681,6 +679,9 @@ impl App {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F9)) {
+            self.show_list(ctx, !self.settings.show_list);
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.help = !self.help;
         }
@@ -784,6 +785,10 @@ impl App {
                     }
                 });
                 ui.separator();
+                let list = if self.settings.show_list { "Hide PDF list" } else { "Show PDF list" };
+                if item(ui, list, "F9".into()) {
+                    self.show_list(&ctx, !self.settings.show_list);
+                }
                 if item(ui, "Preferences...", format!("{COMMAND}+,")) {
                     self.show_preferences = true;
                 }
@@ -865,7 +870,9 @@ impl App {
         }
         if self.help {
             let mut open = true;
-            egui::Window::new("How to use LiquidNote")
+            let title = concat!("How to use LiquidNote ", env!("CARGO_PKG_VERSION"));
+            egui::Window::new(title)
+                .vscroll(true)
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -920,6 +927,7 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Fold pages away", "Drag down the strip on the left edge; click a fold to open it"),
         ("Show more or less in Focus", format!("{ALT}+wheel")),
         line("Change the order of documents", "Drag them up or down the list"),
+        line("Hide or show the list", "The round button above it, or F9"),
         line("Read several together", "Drag a document from the list onto the pages"),
         head("In the workspace"),
         line("Write a note", "Double-click an empty spot, or press N"),
@@ -932,7 +940,7 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Format text", "Select a card for the whole text, or Edit it and select words"),
         line("Link two cards", "Drag from the dot on a card's right edge to another card"),
         line("Group cards", "Drop one beside another; drag it away to separate"),
-        line("Move around", "Drag an empty spot, or use the wheel"),
+        line("Move around", "Drag with the right mouse button, or use the wheel"),
         head("Everywhere"),
         ("Zoom", format!("{COMMAND}+wheel")),
         ("Close the project", format!("{COMMAND}+W")),
@@ -974,13 +982,19 @@ impl eframe::App for App {
             });
             return;
         }
-        if self.show_list && !self.project.documents.is_empty() {
+        if !self.project.documents.is_empty() {
+            // Dragging its edge far enough also closes it, or opens it again.
+            let before = self.settings.show_list;
+            let mut show = before;
             egui::Panel::left("documents")
                 .frame(egui::Frame::new().inner_margin(8.0).fill(ui.visuals().panel_fill))
                 .resizable(true)
                 .default_size(230.0)
                 .size_range(215.0..=340.0)
-                .show(ui, |ui| self.document_list(ui));
+                .show_collapsible(ui, &mut show, |ui| self.document_list(ui));
+            if show != before {
+                self.show_list(ctx, show);
+            }
         }
         let half = ui.available_width() * 0.55;
         egui::Panel::left("document")
