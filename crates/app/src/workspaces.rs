@@ -2,7 +2,6 @@
 
 use crate::{
     app::{App, Drag},
-    documents::circle_button,
     theme,
 };
 use eframe::egui::{
@@ -266,24 +265,33 @@ impl App {
         });
     }
 
-    // ---- The round button ----
+    // ---- The round buttons ----
 
-    /// Opens and closes the list. It sits on the list's edge, near the bottom.
-    pub fn workspace_list_button(&mut self, ui: &mut egui::Ui) {
+    /// Open and close the lists at either side. Each button sits on the inner
+    /// edge of its list, both at the same height. `left` is the edge of the
+    /// list of documents, if there is one.
+    pub fn list_buttons(&mut self, ui: &mut egui::Ui, left: Option<f32>) {
         let pane = self.workspace.pane();
         if !pane.is_positive() {
             return;
         }
-        let open = self.settings.show_workspaces;
-        let x = if open { pane.right() } else { pane.right() - BUTTON - 7.0 };
         let y = (pane.bottom() - 78.0).max(pane.top() + 30.0);
-        // Drawn last, it is above the workspace and the panel's own edge.
-        let r = Rect::from_center_size(pos2(x, y), egui::Vec2::splat(BUTTON * 2.0 + 2.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+        // Beside a closed list, the whole button stays inside the window.
+        let inside = |open: bool| if open { 0.0 } else { BUTTON + 7.0 };
+
+        let open = self.settings.show_workspaces;
+        let at = pos2(pane.right() - inside(open), y);
         let hint = if open { "Hide the workspaces (F8)" } else { "Show the workspaces (F8)" };
-        let b = circle_button(&mut child, open, BUTTON).on_hover_cursor(CursorIcon::PointingHand);
-        if b.on_hover_text(hint).clicked() {
+        if round_button(ui, "workspaces", at, open).on_hover_text(hint).clicked() {
             self.show_workspace_list(ui.ctx(), !open);
+        }
+
+        let Some(left) = left else { return };
+        let open = self.settings.show_list;
+        let at = pos2(left + inside(open), y);
+        let hint = if open { "Hide the documents (F9)" } else { "Show the documents (F9)" };
+        if round_button(ui, "documents", at, !open).on_hover_text(hint).clicked() {
+            self.show_list(ui.ctx(), !open);
         }
     }
 
@@ -302,4 +310,18 @@ impl App {
         painter.rect_filled(r.expand2(vec2(8.0, 4.0)), 5.0, theme::label());
         painter.galley(r.min, g, theme::muted());
     }
+}
+
+/// A disc with a triangle that points right or left. Drawn after the panes, it
+/// is above them and above the edge between them.
+fn round_button(ui: &egui::Ui, id: &str, at: egui::Pos2, right: bool) -> egui::Response {
+    let r = Rect::from_center_size(at, egui::Vec2::splat(BUTTON * 2.0 + 2.0));
+    let b = ui.interact(r, egui::Id::unique(("round", id)), Sense::click());
+    let color = if b.hovered() { theme::ink() } else { theme::accent() };
+    let way = if right { 1.0 } else { -1.0 };
+    ui.painter().circle_filled(at, BUTTON, color);
+    let corners = [(6.0, 0.0), (-4.0, -6.0), (-4.0, 6.0)];
+    let triangle = corners.map(|(x, y)| at + vec2(x * way, y)).to_vec();
+    ui.painter().add(egui::Shape::convex_polygon(triangle, theme::card(), Stroke::NONE));
+    b.on_hover_cursor(CursorIcon::PointingHand)
 }

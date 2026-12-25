@@ -1003,7 +1003,7 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Fold pages away", "Drag down the strip on the left edge; click a fold to open it"),
         ("Show more or less in Focus", format!("{ALT}+wheel")),
         line("Change the order of documents", "Drag them up or down the list"),
-        line("Hide or show the list", "The round button above it, or F9"),
+        line("Hide or show the list", "The round button on its edge, or F9"),
         line("Read several together", "Drag a document from the list onto the pages"),
         head("In the workspace"),
         line("Write a note", "Double-click an empty spot, or press N"),
@@ -1085,6 +1085,7 @@ impl App {
             });
             return;
         }
+        let mut list_edge = None;
         if !self.project.documents.is_empty() {
             // Dragging its edge far enough also closes it, or opens it again.
             let before = self.settings.show_list;
@@ -1098,6 +1099,7 @@ impl App {
             if show != before {
                 self.show_list(ctx, show);
             }
+            list_edge = Some(ui.available_rect_before_wrap().left());
         }
         let before = self.settings.show_workspaces;
         let mut show = before;
@@ -1123,7 +1125,7 @@ impl App {
             .show(ui, |ui| self.document_pane(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.workspace_pane(ui));
         self.page_links(ui);
-        self.workspace_list_button(ui);
+        self.list_buttons(ui, list_edge);
 
         // A drag that ended outside both panes, or in a dialog, is over.
         if !ctx.input(|i| i.pointer.any_down()) {
