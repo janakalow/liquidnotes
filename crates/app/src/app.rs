@@ -1,5 +1,6 @@
 use crate::{
     doc_view::{DocState, Status},
+    documents::View,
     images::Images,
     platform::{self, ALT, COMMAND},
     theme,
@@ -41,6 +42,8 @@ pub enum Drag {
     /// The current selection, on its way to the workspace.
     Excerpt,
     PanDocument,
+    /// A document from the list, on its way to a place among the open ones.
+    Document(Id),
     PanWorkspace,
     Cards {
         ids: Vec<Id>,
@@ -85,10 +88,18 @@ pub struct App {
     pub pdf: PdfService,
     engine_error: Option<String>,
     pub docs: HashMap<Id, DocState>,
+    /// Open documents, from the top down.
+    pub views: Vec<View>,
+    /// The open document used last.
     pub active: Option<Id>,
+    /// Always draw boxes, even when a drag starts on words.
+    pub box_tool: bool,
+    show_list: bool,
     pub images: Images,
     pub selection: Option<Selection>,
     pub drag: Option<Drag>,
+    /// The document the current drag began in.
+    pub drag_doc: Option<Id>,
     pub focus: Focus,
     /// Points kept visible either side of each passage in Focus.
     pub context: f32,
@@ -126,10 +137,14 @@ impl App {
             pdf: start_pdf(ctx),
             engine_error: None,
             docs: HashMap::new(),
+            views: Vec::new(),
             active: None,
+            box_tool: false,
+            show_list: true,
             images: Images::default(),
             selection: None,
             drag: None,
+            drag_doc: None,
             focus: Focus::Off,
             context: 24.0,
             query: String::new(),
@@ -209,7 +224,9 @@ impl App {
                 .reduce(|first, _| first)
         });
         self.sync_documents();
-        self.active = first;
+        if let Some(d) = first {
+            self.show(d);
+        }
     }
 
     /// Open and close PDFs to match the project.
@@ -228,9 +245,7 @@ impl App {
                 DocState::default()
             });
         }
-        if self.active.is_none_or(|a| self.project.document(a).is_none()) {
-            self.active = self.project.documents.first().map(|d| d.id);
-        }
+        self.check_views();
     }
 
     fn replace_project(&mut self, ctx: &egui::Context, project: Project, path: Option<PathBuf>) {
@@ -238,6 +253,7 @@ impl App {
         self.pdf = start_pdf(ctx);
         self.images = Images::default();
         self.docs.clear();
+        self.views.clear();
         self.active = None;
         self.project = project;
         self.path = path;
@@ -551,6 +567,9 @@ impl App {
         if plain(Key::E) {
             self.excerpt(ctx, None);
         }
+        if plain(Key::B) {
+            self.box_tool = !self.box_tool;
+        }
         if plain(Key::H) {
             self.highlight(self.color);
         }
@@ -629,21 +648,9 @@ impl App {
             }
             ui.separator();
 
-            ui.label("Focus:");
-            for (mode, name, hint) in [
-                (Focus::Off, "Off", "Show the whole document"),
-                (Focus::Highlights, "Highlights", "Fold away all but highlights and excerpts"),
-                (Focus::Search, "Search results", "Fold away all but the search results"),
-            ] {
-                let on = mode != Focus::Search || !self.hits.is_empty();
-                let label = egui::Button::selectable(self.focus == mode, name);
-                if ui.add_enabled(on, label).on_hover_text(hint).clicked() {
-                    self.focus = mode;
-                }
-            }
-            if self.focus != Focus::Off {
-                ui.add(egui::Slider::new(&mut self.context, 0.0..=300.0).show_value(false))
-                    .on_hover_text(format!("How much surrounding text to show ({ALT}+wheel)"));
+            let list = egui::Button::selectable(self.show_list, "Documents");
+            if ui.add(list).on_hover_text("Show or hide the list of documents").clicked() {
+                self.show_list = !self.show_list;
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -755,10 +762,12 @@ fn help_lines() -> Vec<(&'static str, String)> {
     vec![
         head("In the document"),
         line("Take an excerpt", "Select text, then drag it to the workspace, or press E"),
-        ("Excerpt a figure", format!("{ALT}+drag a box around it, then drag it or press E")),
+        line("Select an area", "Choose Box (B), or drag from a figure or blank paper"),
+        line("Take it to the workspace", "Drag from inside the box, or drag its Excerpt button"),
         line("Highlight", "Select text, then press H"),
         line("Fold pages away", "Drag down the strip on the left edge; click a fold to open it"),
         ("Show more or less in Focus", format!("{ALT}+wheel")),
+        line("Read several together", "Drag a document from the list onto the pages"),
         head("In the workspace"),
         line("Write a note", "Double-click an empty spot, or press N"),
         line("Go to the source", "Double-click an excerpt"),
@@ -802,6 +811,14 @@ impl eframe::App for App {
                 ui.centered_and_justified(|ui| ui.label(format!("PDFs cannot be shown. {e}")));
             });
             return;
+        }
+        if self.show_list && !self.project.documents.is_empty() {
+            egui::Panel::left("documents")
+                .frame(egui::Frame::new().inner_margin(8.0).fill(ui.visuals().panel_fill))
+                .resizable(true)
+                .default_size(210.0)
+                .size_range(170.0..=340.0)
+                .show(ui, |ui| self.document_list(ui));
         }
         let half = ui.available_width() * 0.55;
         egui::Panel::left("document")

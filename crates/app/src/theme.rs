@@ -10,6 +10,21 @@ pub const GRID: Color32 = Color32::from_rgb(214, 218, 219);
 pub const EDGE: Color32 = Color32::from_rgb(200, 206, 210);
 pub const FOLD: Color32 = Color32::from_rgb(203, 212, 217);
 pub const GROUP: Color32 = Color32::from_rgb(222, 232, 233);
+/// Search results.
+pub const FOUND: Color32 = Color32::from_rgb(255, 140, 0);
+
+/// Marks a document, and everything taken from it.
+pub fn document(index: usize) -> Color32 {
+    const COLORS: [Color32; 6] = [
+        Color32::from_rgb(0, 122, 135),
+        Color32::from_rgb(176, 84, 28),
+        Color32::from_rgb(98, 84, 176),
+        Color32::from_rgb(74, 124, 46),
+        Color32::from_rgb(176, 50, 98),
+        Color32::from_rgb(122, 108, 60),
+    ];
+    COLORS[index % COLORS.len()]
+}
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);

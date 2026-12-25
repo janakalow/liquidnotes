@@ -273,7 +273,7 @@ impl App {
             painter.text(
                 pane.center(),
                 Align2::CENTER_CENTER,
-                "Drag selected text here to collect it.\nDouble-click to write a note.",
+                "Drag selected text or a box here to collect it.\nDouble-click to write a note.",
                 FontId::proportional(15.0),
                 theme::MUTED,
             );
@@ -521,6 +521,11 @@ impl App {
             let over = hover.is_some_and(|p| r.expand(9.0).contains(p));
             painter.rect_filled(r.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(18));
             painter.rect_filled(r, 4.0, Color32::WHITE);
+            if let Some(source) = c.source() {
+                let index = self.project.documents.iter().position(|d| d.id == source.doc);
+                let strip = r.with_max_x(r.left() + 4.0 * zoom);
+                painter.rect_filled(strip, 2.0, theme::document(index.unwrap_or(0)));
+            }
             let edge = if on || (linking && over) {
                 Stroke::new(2.0, theme::ACCENT)
             } else {

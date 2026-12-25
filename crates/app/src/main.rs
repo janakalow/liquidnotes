@@ -3,6 +3,7 @@
 
 mod app;
 mod doc_view;
+mod documents;
 mod images;
 mod platform;
 mod theme;

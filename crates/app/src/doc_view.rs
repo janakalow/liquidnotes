@@ -21,6 +21,8 @@ const STRIP: f32 = 24.0;
 const BAR: f32 = 22.0;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
+/// How near to words, in points, a drag must start to select them.
+const TEXT_REACH: f32 = 9.0;
 /// Seconds a passage stays lit after jumping to it.
 const FLASH: f64 = 1.6;
 
@@ -125,7 +127,7 @@ impl Frame {
 impl App {
     /// Show a passage, unfolding it if need be.
     pub fn jump_to(&mut self, a: &Anchor) {
-        self.active = Some(a.doc);
+        self.show(a.doc);
         if let Some(d) = self.docs.get_mut(&a.doc) {
             d.jump = Some(a.clone());
         }
@@ -242,14 +244,8 @@ impl App {
         });
     }
 
-    pub fn document_pane(&mut self, ui: &mut egui::Ui) {
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
-        if self.project.documents.is_empty() {
-            self.welcome(ui);
-            return;
-        }
-        self.tabs(ui);
-        let Some(id) = self.active else { return };
+    /// One open document, filling the rest of its view.
+    pub fn document(&mut self, ui: &mut egui::Ui, id: Id) {
         match &self.docs[&id].status {
             Status::Ready => self.pages(ui, id),
             Status::Loading => {
@@ -275,7 +271,7 @@ impl App {
         }
     }
 
-    fn welcome(&mut self, ui: &mut egui::Ui) {
+    pub fn welcome(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.35);
             ui.heading("Add a PDF to start reading");
@@ -287,42 +283,6 @@ impl App {
                 self.open_files(ui.ctx(), files);
             }
         });
-    }
-
-    fn tabs(&mut self, ui: &mut egui::Ui) {
-        let mut remove = None;
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for d in &self.project.documents {
-                        let on = self.active == Some(d.id);
-                        let hits = self.hits.iter().filter(|h| h.doc == d.id).count();
-                        let mut name: String = d.title.chars().take(32).collect();
-                        if name.len() < d.title.len() {
-                            name.push_str("...");
-                        }
-                        if hits > 0 {
-                            name += &format!(" ({hits})");
-                        }
-                        let tab = ui
-                            .add(egui::Button::selectable(on, name))
-                            .on_hover_text(d.path.display().to_string());
-                        if tab.clicked() {
-                            self.active = Some(d.id);
-                            self.selection = None;
-                        }
-                        tab.context_menu(|ui| {
-                            if ui.button("Remove from project, with its excerpts").clicked() {
-                                remove = Some(d.id);
-                            }
-                        });
-                    }
-                });
-            });
-        });
-        if let Some(d) = remove {
-            self.remove_document(d);
-        }
     }
 
     fn pages(&mut self, ui: &mut egui::Ui, id: Id) {
@@ -418,6 +378,8 @@ impl App {
         let text = d.texts[page].as_ref();
         let caret = text.map(|t| TextPos { page, index: t.caret_at(x, y) });
         let on_text = text.is_some_and(|t| t.hit(x, y, 3.0));
+        // Dragging from words selects them; from anywhere else it draws a box.
+        let draws_box = self.box_tool || alt || !text.is_some_and(|t| t.hit(x, y, TEXT_REACH));
         let on_selection =
             matches!(self.selection, Some(Selection::Text { .. } | Selection::Area { .. }))
                 && self.passage().is_some_and(|(a, _)| a.doc == id && a.contains(page, x, y));
@@ -429,15 +391,17 @@ impl App {
                 CursorIcon::ResizeVertical
             } else if on_selection {
                 CursorIcon::Grab
-            } else if alt {
+            } else if draws_box {
                 CursorIcon::Crosshair
-            } else if on_text {
-                CursorIcon::Text
             } else {
-                CursorIcon::Default
+                CursorIcon::Text
             });
         }
 
+        if mine && (middle || pressed) {
+            self.drag_doc = Some(id);
+            self.active = Some(id);
+        }
         if mine && middle {
             self.drag = Some(Drag::PanDocument);
         } else if mine && pressed {
@@ -450,24 +414,26 @@ impl App {
                 }
             } else if on_selection {
                 self.drag = Some(Drag::Excerpt);
-            } else if alt {
-                self.selection = None;
-                self.drag = Some(Drag::SelectArea { page, start: (x, y) });
             } else if let (true, Some(Selection::Text { doc, from, .. }), Some(to)) =
-                (shift, &self.selection, caret)
+                (shift && !self.box_tool, &self.selection, caret)
             {
                 if *doc == id {
                     let from = *from;
                     self.selection = Some(Selection::Text { doc: id, from, to });
                     self.drag = Some(Drag::SelectText { from });
                 }
+            } else if draws_box {
+                self.selection = None;
+                self.drag = Some(Drag::SelectArea { page, start: (x, y) });
             } else {
                 self.selection = None;
                 self.drag = caret.map(|from| Drag::SelectText { from });
             }
         }
 
-        if down {
+        // Only the view where a drag began follows it.
+        let ours = self.drag_doc == Some(id);
+        if down && ours {
             match &self.drag {
                 Some(Drag::SelectText { from }) => {
                     let from = *from;
@@ -481,6 +447,7 @@ impl App {
                 Some(Drag::SelectArea { page: start_page, start }) => {
                     let d = &self.docs[&id];
                     let size = d.sizes[*start_page];
+                    let x = (at.x - f.page_left(size.0)) / f.zoom;
                     let y = doc_y - d.offsets[*start_page];
                     let rect = Rect::new(
                         start.0.clamp(0.0, size.0),
@@ -502,7 +469,8 @@ impl App {
                 }
                 _ => {}
             }
-        } else if let Some(Drag::Fold { from }) = self.drag {
+        } else if let (true, Some(Drag::Fold { from })) = (ours, &self.drag) {
+            let from = *from;
             let (start, end) = (from.min(doc_y), from.max(doc_y));
             if (end - start) * f.zoom > BAR {
                 let d = &self.docs[&id];
@@ -637,7 +605,7 @@ impl App {
                         if h.doc == id && h.page == page {
                             for r in t.rects(h.range.start, h.range.end) {
                                 let on = self.hit == Some(i);
-                                let wash = theme::wash(Color32::from_rgb(255, 140, 0), 0.35);
+                                let wash = theme::wash(theme::FOUND, 0.35);
                                 painter.rect_filled(place(&r), 1.0, wash);
                                 if on {
                                     let line = Stroke::new(1.5, Color32::from_rgb(190, 90, 0));
@@ -737,9 +705,14 @@ impl App {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.button("Excerpt").on_hover_text("E, or drag it across").clicked() {
+                        let button = egui::Button::new("Excerpt").sense(Sense::click_and_drag());
+                        let r = ui.add(button);
+                        if r.drag_started() {
+                            self.drag = Some(Drag::Excerpt);
+                        } else if r.clicked() {
                             self.excerpt(ctx, None);
                         }
+                        r.on_hover_text("Drag to the workspace, or click (E)");
                         if text.is_empty() {
                             return;
                         }
