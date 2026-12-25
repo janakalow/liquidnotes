@@ -1,0 +1,30 @@
+# LiquidNote
+
+A desktop app for active reading: open PDFs, pull passages into a workspace beside them, arrange and link them, and jump back to the source. Written in Rust. Windows with a mouse comes first; the same code is meant to run on a Mac.
+
+Press F1 in the app for the mouse and keyboard controls.
+
+## Layout
+
+| Crate | Holds | Knows about the screen or the system? |
+| --- | --- | --- |
+| `crates/core` | Project model, folding, search, undo, saving, export | No |
+| `crates/pdf` | PDF loading, rendering and text on a background thread; PDFium stays in `engine.rs` | No |
+| `crates/app` | The window, document pane and workspace (egui); system differences stay in `platform.rs` | Yes |
+
+## Build and run
+
+PDFium is a separate library file that sits next to the program: `pdfium.dll` on Windows, `libpdfium.dylib` on a Mac. Get it from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases). While developing, set `PDFIUM_DIR` to the folder that holds it.
+
+    cargo run --release -- "some paper.pdf"
+    cargo test --workspace
+
+From Linux, `scripts/package-windows.sh` cross-compiles for Windows and makes a zip that includes PDFium. It needs the Rust target `x86_64-pc-windows-gnu` and mingw-w64.
+
+## Porting to a Mac
+
+1. Build for `aarch64-apple-darwin` on a Mac and put `libpdfium.dylib` in the app bundle's `Contents/Frameworks`, where the app already looks.
+2. Check `platform.rs`. Shortcuts already use Cmd there instead of Ctrl.
+3. Sign and notarise the bundle.
+
+The Mac build has not been tried yet.

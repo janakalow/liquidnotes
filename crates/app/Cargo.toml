@@ -1,0 +1,10 @@
+[package]
+name = "liquidnote"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+liquidnote-core = { path = "../core" }
+liquidnote-pdf = { path = "../pdf" }
+eframe = "0.38"
+rfd = "0.18"

@@ -1,0 +1,8 @@
+[package]
+name = "liquidnote-pdf"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+liquidnote-core = { path = "../core" }
+pdfium-render = "0.9"

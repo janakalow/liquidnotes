@@ -1,0 +1,17 @@
+//! LiquidNote's project model. Nothing here knows about screens, PDF engines
+//! or operating systems, so it is shared unchanged by every platform.
+
+pub mod export;
+pub mod fold;
+pub mod geom;
+pub mod model;
+pub mod search;
+pub mod store;
+pub mod text;
+pub mod undo;
+
+pub use fold::{FoldLayout, Segment};
+pub use geom::Rect;
+pub use model::*;
+pub use text::{PageText, TextChar, TextPos};
+pub use undo::History;

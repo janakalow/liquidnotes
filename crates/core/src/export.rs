@@ -1,0 +1,106 @@
+use crate::model::{Card, CardKind, Project};
+use std::fmt::Write;
+
+/// The workspace as Markdown: groups together, top to bottom, with sources.
+pub fn markdown(p: &Project, title: &str) -> String {
+    let mut out = format!("# {title}\n");
+    let mut blocks: Vec<Vec<&Card>> = Vec::new();
+    for c in &p.cards {
+        match blocks.iter_mut().find(|b| c.group.is_some() && b[0].group == c.group) {
+            Some(b) => b.push(c),
+            None => blocks.push(vec![c]),
+        }
+    }
+    let key = |c: &Card| (c.y, c.x);
+    for b in &mut blocks {
+        b.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+    }
+    blocks.sort_by(|a, b| key(a[0]).partial_cmp(&key(b[0])).unwrap());
+
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n---\n");
+        }
+        for c in block {
+            write_card(&mut out, p, c);
+        }
+    }
+    if !p.highlights.is_empty() {
+        out.push_str("\n## Highlights\n\n");
+        for d in &p.documents {
+            let mut hs: Vec<_> = p.highlights.iter().filter(|h| h.anchor.doc == d.id).collect();
+            hs.sort_by_key(|h| h.anchor.first_page());
+            for h in hs {
+                let _ =
+                    writeln!(out, "- {} ({}, p. {})", h.text, d.title, h.anchor.first_page() + 1);
+            }
+        }
+    }
+    out
+}
+
+fn write_card(out: &mut String, p: &Project, c: &Card) {
+    out.push('\n');
+    let cite = c.source().map(|s| {
+        let title = p.document(s.doc).map_or("Unknown document", |d| &d.title);
+        format!("{title}, p. {}", s.first_page() + 1)
+    });
+    match (&c.kind, cite) {
+        (CardKind::Quote { text, .. }, Some(cite)) => {
+            let _ = writeln!(out, "> {text}\n>\n> — {cite}");
+        }
+        (CardKind::Area { .. }, Some(cite)) => {
+            let _ = writeln!(out, "[Figure from {cite}]");
+        }
+        _ => {}
+    }
+    if !c.note.trim().is_empty() {
+        if c.source().is_some() {
+            out.push('\n');
+        }
+        let _ = writeln!(out, "{}", c.note.trim());
+    }
+    for l in p.links.iter().filter(|l| l.from == c.id) {
+        if let Some(t) = p.card(l.to) {
+            let _ = writeln!(out, "\nLinked to: {}", summary(p, t));
+        }
+    }
+}
+
+/// A few words that identify a card.
+pub fn summary(p: &Project, c: &Card) -> String {
+    let text = match &c.kind {
+        CardKind::Quote { text, .. } => text.clone(),
+        CardKind::Area { source } if c.note.trim().is_empty() => {
+            let title = p.document(source.doc).map_or("document", |d| &d.title);
+            format!("figure from {title}, p. {}", source.first_page() + 1)
+        }
+        _ => c.note.trim().replace('\n', " "),
+    };
+    if text.chars().count() > 60 {
+        text.chars().take(57).collect::<String>() + "..."
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Anchor, PagePart};
+
+    #[test]
+    fn excerpts_keep_their_page_reference() {
+        let mut p = Project::default();
+        let doc = p.add_document("Paper.pdf".into());
+        let source = Anchor { doc, parts: vec![PagePart { page: 4, rects: vec![] }] };
+        let q = p.add_card(CardKind::Quote { text: "Key fact".into(), source }, 0.0, 90.0, 10.0);
+        let n = p.add_card(CardKind::Note, 0.0, 0.0, 10.0);
+        p.card_mut(n).unwrap().note = "Mine".into();
+        p.link(n, q);
+        let md = markdown(&p, "T");
+        assert!(md.contains("> Key fact\n>\n> — Paper, p. 5"));
+        assert!(md.contains("Linked to: Key fact"));
+        assert!(md.find("Mine").unwrap() < md.find("> Key fact").unwrap());
+    }
+}

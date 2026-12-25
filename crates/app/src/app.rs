@@ -1,0 +1,825 @@
+use crate::{
+    doc_view::{DocState, Status},
+    images::Images,
+    platform::{self, ALT, COMMAND},
+    theme,
+    workspace::WorkspaceView,
+};
+use eframe::egui::{self, Align2, Key, Modifiers, RichText};
+use liquidnote_core::{
+    export, model::PagePart, search, store, Anchor, CardKind, Color, History, Id, Project, Rect,
+    TextPos,
+};
+use liquidnote_pdf::{Event, PdfService};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+/// What is selected in the document pane.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Selection {
+    Text { doc: Id, from: TextPos, to: TextPos },
+    Area { doc: Id, page: usize, rect: Rect },
+    Highlight(Id),
+}
+
+/// What the mouse is doing between press and release.
+pub enum Drag {
+    SelectText {
+        from: TextPos,
+    },
+    SelectArea {
+        page: usize,
+        start: (f32, f32),
+    },
+    /// Start of the fold, in document y.
+    Fold {
+        from: f32,
+    },
+    /// The current selection, on its way to the workspace.
+    Excerpt,
+    PanDocument,
+    PanWorkspace,
+    Cards {
+        ids: Vec<Id>,
+        before: Box<Project>,
+        moved: bool,
+    },
+    Resize {
+        id: Id,
+        before: Box<Project>,
+    },
+    Link {
+        from: Id,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Off,
+    Highlights,
+    Search,
+}
+
+pub struct Hit {
+    pub doc: Id,
+    pub page: usize,
+    pub range: Range<usize>,
+}
+
+/// Something to do once unsaved changes have been dealt with.
+#[derive(Clone)]
+enum Next {
+    Quit,
+    New,
+    Open(PathBuf),
+}
+
+pub struct App {
+    pub project: Project,
+    pub history: History,
+    dirty: bool,
+    path: Option<PathBuf>,
+    pub pdf: PdfService,
+    engine_error: Option<String>,
+    pub docs: HashMap<Id, DocState>,
+    pub active: Option<Id>,
+    pub images: Images,
+    pub selection: Option<Selection>,
+    pub drag: Option<Drag>,
+    pub focus: Focus,
+    /// Points kept visible either side of each passage in Focus.
+    pub context: f32,
+    query: String,
+    pub hits: Vec<Hit>,
+    pub hit: Option<usize>,
+    pub color: Color,
+    pub workspace: WorkspaceView,
+    message: Option<(String, f64)>,
+    asking: Option<Next>,
+    quitting: bool,
+    help: bool,
+}
+
+fn start_pdf(ctx: &egui::Context) -> PdfService {
+    let ctx = ctx.clone();
+    PdfService::start(move || ctx.request_repaint())
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, files: Vec<PathBuf>) -> Self {
+        theme::apply(ctx);
+        // Ctrl + and Ctrl - zoom the document here, not the whole interface.
+        ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            // About 15% for each notch of the wheel.
+            o.input_options.scroll_zoom_speed = 1.0 / 350.0;
+        });
+        let mut app = Self {
+            project: Project::default(),
+            history: History::default(),
+            dirty: false,
+            path: None,
+            pdf: start_pdf(ctx),
+            engine_error: None,
+            docs: HashMap::new(),
+            active: None,
+            images: Images::default(),
+            selection: None,
+            drag: None,
+            focus: Focus::Off,
+            context: 24.0,
+            query: String::new(),
+            hits: Vec::new(),
+            hit: None,
+            color: Color::default(),
+            workspace: WorkspaceView::default(),
+            message: None,
+            asking: None,
+            quitting: false,
+            help: false,
+        };
+        app.open_files(ctx, files);
+        app.dirty = false;
+        app
+    }
+
+    // ---- Changing the project ----
+
+    /// Make a change that can be undone.
+    pub fn edit<R>(&mut self, change: impl FnOnce(&mut Project) -> R) -> R {
+        let before = self.project.clone();
+        let r = change(&mut self.project);
+        self.commit(before);
+        r
+    }
+
+    /// Finish a change made in steps, such as a drag, that began at `before`.
+    pub fn commit(&mut self, before: Project) {
+        if before != self.project {
+            self.history.record(before);
+            self.dirty = true;
+        }
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn step_history(&mut self, back: bool) {
+        self.workspace.stop_editing();
+        let done = if back {
+            self.history.undo(&mut self.project)
+        } else {
+            self.history.redo(&mut self.project)
+        };
+        if done {
+            self.dirty = true;
+            self.selection = None;
+            self.sync_documents();
+        }
+    }
+
+    pub fn say(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.message = Some((text.into(), ctx.input(|i| i.time)));
+    }
+
+    // ---- Files ----
+
+    pub fn open_files(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        let is = |p: &Path, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+        if let Some(p) = files.iter().find(|p| is(p, store::EXTENSION)) {
+            return self.ask_then(ctx, Next::Open(p.clone()));
+        }
+        let (pdfs, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| is(p, "pdf"));
+        if !other.is_empty() {
+            self.say(ctx, "Only PDF files and LiquidNote projects can be opened for now.");
+        }
+        if pdfs.is_empty() {
+            return;
+        }
+        let first = self.edit(|p| {
+            // Absolute, so the project does not depend on where the app started.
+            pdfs.into_iter()
+                .map(|f| p.add_document(std::path::absolute(&f).unwrap_or(f)))
+                .reduce(|first, _| first)
+        });
+        self.sync_documents();
+        self.active = first;
+    }
+
+    /// Open and close PDFs to match the project.
+    fn sync_documents(&mut self) {
+        let gone: Vec<Id> =
+            self.docs.keys().copied().filter(|d| self.project.document(*d).is_none()).collect();
+        for d in gone {
+            self.docs.remove(&d);
+            self.pdf.close(d);
+            self.images.forget(d);
+            self.hits.retain(|h| h.doc != d);
+        }
+        for d in &self.project.documents {
+            self.docs.entry(d.id).or_insert_with(|| {
+                self.pdf.open(d.id, d.path.clone());
+                DocState::default()
+            });
+        }
+        if self.active.is_none_or(|a| self.project.document(a).is_none()) {
+            self.active = self.project.documents.first().map(|d| d.id);
+        }
+    }
+
+    fn replace_project(&mut self, ctx: &egui::Context, project: Project, path: Option<PathBuf>) {
+        // A fresh PDF thread, so no late answer about the old project arrives.
+        self.pdf = start_pdf(ctx);
+        self.images = Images::default();
+        self.docs.clear();
+        self.active = None;
+        self.project = project;
+        self.path = path;
+        self.history = History::default();
+        self.dirty = false;
+        self.selection = None;
+        self.drag = None;
+        self.focus = Focus::Off;
+        self.query.clear();
+        self.hits.clear();
+        self.hit = None;
+        self.workspace = WorkspaceView::default();
+        self.sync_documents();
+    }
+
+    fn ask_then(&mut self, ctx: &egui::Context, next: Next) {
+        self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
+        if self.dirty {
+            self.asking = Some(next);
+        } else {
+            self.proceed(ctx, next);
+        }
+    }
+
+    fn proceed(&mut self, ctx: &egui::Context, next: Next) {
+        match next {
+            Next::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Next::New => self.replace_project(ctx, Project::default(), None),
+            Next::Open(path) => match store::load(&path) {
+                Ok(p) => self.replace_project(ctx, p, Some(path)),
+                Err(e) => self.say(ctx, format!("{} could not be opened: {e}", path.display())),
+            },
+        }
+    }
+
+    fn name(&self) -> String {
+        let from_path = self.path.as_deref().and_then(Path::file_stem);
+        from_path.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| {
+            self.project.documents.first().map_or("Untitled".into(), |d| d.title.clone())
+        })
+    }
+
+    /// Returns whether the project is now safely on disk.
+    fn save(&mut self, ctx: &egui::Context, choose: bool) -> bool {
+        self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
+        let path = match &self.path {
+            Some(p) if !choose => p.clone(),
+            _ => match platform::save_as("LiquidNote project", store::EXTENSION, &self.name()) {
+                Some(p) => p,
+                None => return false,
+            },
+        };
+        match store::save(&self.project, &path) {
+            Ok(()) => {
+                self.say(ctx, format!("Saved to {}", path.display()));
+                self.path = Some(path);
+                self.dirty = false;
+                true
+            }
+            Err(e) => {
+                self.say(ctx, format!("Not saved: {e}"));
+                false
+            }
+        }
+    }
+
+    fn export(&mut self, ctx: &egui::Context) {
+        self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
+        let name = self.name();
+        if let Some(p) = platform::save_as("Markdown", "md", &name) {
+            let text = export::markdown(&self.project, &name);
+            match std::fs::write(&p, text) {
+                Ok(()) => self.say(ctx, format!("Exported to {}", p.display())),
+                Err(e) => self.say(ctx, format!("Not exported: {e}")),
+            }
+        }
+    }
+
+    /// Point a document whose file has moved at its new place.
+    pub fn locate(&mut self, doc: Id) {
+        let Some(path) = platform::pick_pdf() else { return };
+        self.edit(|p| {
+            if let Some(d) = p.documents.iter_mut().find(|d| d.id == doc) {
+                d.path = path.clone();
+            }
+        });
+        self.pdf.close(doc);
+        self.pdf.open(doc, path);
+        self.docs.insert(doc, DocState::default());
+    }
+
+    pub fn remove_document(&mut self, doc: Id) {
+        self.edit(|p| p.remove_document(doc));
+        self.selection = None;
+        self.sync_documents();
+    }
+
+    fn poll_pdf(&mut self, ctx: &egui::Context) {
+        while let Some(e) = self.pdf.poll() {
+            match e {
+                Event::EngineFailed(e) => self.engine_error = Some(e),
+                Event::Opened { doc, sizes } => {
+                    if let Some(d) = self.docs.get_mut(&doc) {
+                        d.opened(sizes);
+                    }
+                }
+                Event::OpenFailed { doc, error } => {
+                    if let Some(d) = self.docs.get_mut(&doc) {
+                        d.status = Status::Failed(error);
+                    }
+                }
+                Event::Text { doc, page, text } => {
+                    if let Some(d) = self.docs.get_mut(&doc) {
+                        for range in search::find(&text, &self.query) {
+                            self.hits.push(Hit { doc, page, range });
+                        }
+                        if let Some(t) = d.texts.get_mut(page) {
+                            *t = Some(text);
+                        }
+                    }
+                }
+                Event::Rendered { request, image } => self.images.insert(ctx, request, image),
+                Event::RenderFailed { request } => self.images.fail(&request),
+            }
+        }
+    }
+
+    // ---- Search ----
+
+    fn run_search(&mut self) {
+        self.hits.clear();
+        self.hit = None;
+        for d in &self.project.documents {
+            let Some(state) = self.docs.get(&d.id) else { continue };
+            for (page, text) in state.texts.iter().enumerate() {
+                if let Some(text) = text {
+                    let found = search::find(text, &self.query);
+                    self.hits.extend(found.into_iter().map(|range| Hit { doc: d.id, page, range }));
+                }
+            }
+        }
+        if self.focus == Focus::Search && self.query.trim().is_empty() {
+            self.focus = Focus::Off;
+        }
+    }
+
+    fn next_hit(&mut self, back: bool) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let n = self.hits.len();
+        let i = match (self.hit, back) {
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+            (None, _) => self.hits.iter().position(|h| Some(h.doc) == self.active).unwrap_or(0),
+        };
+        self.hit = Some(i);
+        let h = &self.hits[i];
+        let (doc, page) = (h.doc, h.page);
+        let text = self.docs.get(&doc).and_then(|d| d.texts[page].as_ref());
+        let Some(rects) = text.map(|t| t.rects(h.range.start, h.range.end)) else { return };
+        self.jump_to(&Anchor { doc, parts: vec![PagePart { page, rects }] });
+    }
+
+    // ---- Selection ----
+
+    /// The selected passage and its text, if there is one to act on.
+    pub fn passage(&self) -> Option<(Anchor, String)> {
+        match self.selection.as_ref()? {
+            Selection::Text { doc, from, to } => {
+                let (a, b) = if from <= to { (*from, *to) } else { (*to, *from) };
+                let texts = &self.docs.get(doc)?.texts;
+                let (mut parts, mut quote) = (Vec::new(), String::new());
+                for page in a.page..=b.page {
+                    let Some(t) = texts.get(page)?.as_ref() else { continue };
+                    let start = if page == a.page { a.index } else { 0 };
+                    let end = if page == b.page { b.index } else { t.chars.len() };
+                    let rects = t.rects(start, end);
+                    if !rects.is_empty() {
+                        if !quote.is_empty() {
+                            quote.push(' ');
+                        }
+                        quote += &t.quote(start, end);
+                        parts.push(PagePart { page, rects });
+                    }
+                }
+                (!quote.is_empty()).then_some((Anchor { doc: *doc, parts }, quote))
+            }
+            Selection::Area { doc, page, rect } => {
+                let parts = vec![PagePart { page: *page, rects: vec![*rect] }];
+                Some((Anchor { doc: *doc, parts }, String::new()))
+            }
+            Selection::Highlight(id) => {
+                let h = self.project.highlights.iter().find(|h| h.id == *id)?;
+                Some((h.anchor.clone(), h.text.clone()))
+            }
+        }
+    }
+
+    fn excerpt_kind(&self) -> Option<CardKind> {
+        let (source, text) = self.passage()?;
+        Some(match self.selection {
+            Some(Selection::Area { .. }) => CardKind::Area { source },
+            _ => CardKind::Quote { text, source },
+        })
+    }
+
+    /// Put the selection in the workspace: at a point, or in the first gap.
+    pub fn excerpt(&mut self, ctx: &egui::Context, at: Option<(f32, f32)>) {
+        let Some(kind) = self.excerpt_kind() else { return };
+        let before = self.project.clone();
+        let width = match &kind {
+            CardKind::Area { source } => source.parts[0].bounds().width().clamp(140.0, 420.0),
+            _ => crate::workspace::CARD_WIDTH,
+        };
+        let id = self.project.add_card(kind, 0.0, 0.0, width);
+        self.workspace.measure(ctx, &mut self.project, id);
+        match at {
+            Some((x, y)) => {
+                if let Some(c) = self.project.card_mut(id) {
+                    (c.x, c.y) = (x - width / 2.0, y - 12.0);
+                }
+                self.project.drop_card(id);
+            }
+            None => self.workspace.place_in_gap(&mut self.project, id),
+        }
+        self.workspace.select(id);
+        self.selection = None;
+        self.commit(before);
+    }
+
+    pub fn highlight(&mut self, color: Color) {
+        self.color = color;
+        if let Some(Selection::Highlight(id)) = self.selection {
+            self.edit(|p| {
+                if let Some(h) = p.highlights.iter_mut().find(|h| h.id == id) {
+                    h.color = color;
+                }
+            });
+        } else if let Some((anchor, text)) = self.passage() {
+            if !text.is_empty() {
+                self.edit(|p| p.add_highlight(anchor, color, text));
+                self.selection = None;
+            }
+        }
+    }
+
+    pub fn copy(&self, ctx: &egui::Context) {
+        if let Some((_, text)) = self.passage() {
+            if !text.is_empty() {
+                ctx.copy_text(text);
+            }
+        }
+    }
+
+    fn delete(&mut self) {
+        if let Some(Selection::Highlight(id)) = self.selection.take() {
+            self.edit(|p| p.highlights.retain(|h| h.id != id));
+        } else {
+            let (cards, link) = self.workspace.take_selected();
+            self.edit(|p| {
+                cards.into_iter().for_each(|c| p.remove_card(c));
+                p.links.retain(|l| Some(l.id) != link);
+            });
+        }
+    }
+
+    // ---- Keyboard ----
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        let command = |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
+        let shifted =
+            |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, k));
+        if shifted(Key::S) {
+            self.save(ctx, true);
+        }
+        if command(Key::S) {
+            self.save(ctx, false);
+        }
+        if shifted(Key::O) {
+            if let Some(p) = platform::pick_project() {
+                self.ask_then(ctx, Next::Open(p));
+            }
+        }
+        if command(Key::O) {
+            self.open_files(ctx, platform::pick_pdfs());
+        }
+        if command(Key::F) {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("search")));
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.help = !self.help;
+        }
+        if ctx.text_edit_focused() {
+            return;
+        }
+        if shifted(Key::Z) || command(Key::Y) {
+            self.step_history(false);
+        }
+        if command(Key::Z) {
+            self.step_history(true);
+        }
+        // The system turns Ctrl+C into a copy event rather than a key press.
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+            self.copy(ctx);
+        }
+        let plain = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if plain(Key::E) {
+            self.excerpt(ctx, None);
+        }
+        if plain(Key::H) {
+            self.highlight(self.color);
+        }
+        if plain(Key::N) {
+            self.new_note(ctx, None);
+        }
+        if plain(Key::Delete) || plain(Key::Backspace) {
+            self.delete();
+        }
+        if plain(Key::Enter) || plain(Key::F2) {
+            self.workspace.edit_selected(&self.project);
+        }
+        if plain(Key::Escape) {
+            self.selection = None;
+            self.workspace.clear_selection();
+            self.help = false;
+        }
+        self.document_keys(ctx);
+    }
+
+    pub fn new_note(&mut self, ctx: &egui::Context, at: Option<(f32, f32)>) {
+        let before = self.project.clone();
+        let id = self.project.add_card(CardKind::Note, 0.0, 0.0, crate::workspace::CARD_WIDTH);
+        self.workspace.measure(ctx, &mut self.project, id);
+        match at {
+            Some((x, y)) => {
+                if let Some(c) = self.project.card_mut(id) {
+                    (c.x, c.y) = (x, y);
+                }
+            }
+            None => self.workspace.place_in_gap(&mut self.project, id),
+        }
+        self.workspace.select(id);
+        self.workspace.start_editing(id, before);
+    }
+
+    // ---- Interface around the two panes ----
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal(|ui| {
+            ui.menu_button("File", |ui| {
+                let item = |ui: &mut egui::Ui, text: &str, keys: String| {
+                    ui.add(egui::Button::new(text).shortcut_text(keys)).clicked()
+                };
+                if item(ui, "Add PDFs...", format!("{COMMAND}+O")) {
+                    self.open_files(&ctx, platform::pick_pdfs());
+                }
+                ui.separator();
+                if item(ui, "New project", String::new()) {
+                    self.ask_then(&ctx, Next::New);
+                }
+                if item(ui, "Open project...", format!("{COMMAND}+Shift+O")) {
+                    if let Some(p) = platform::pick_project() {
+                        self.ask_then(&ctx, Next::Open(p));
+                    }
+                }
+                if item(ui, "Save project", format!("{COMMAND}+S")) {
+                    self.save(&ctx, false);
+                }
+                if item(ui, "Save project as...", format!("{COMMAND}+Shift+S")) {
+                    self.save(&ctx, true);
+                }
+                ui.separator();
+                if item(ui, "Export notes as Markdown...", String::new()) {
+                    self.export(&ctx);
+                }
+            });
+            let undo = ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo"));
+            if undo.on_hover_text(format!("{COMMAND}+Z")).clicked() {
+                self.step_history(true);
+            }
+            let redo = ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo"));
+            if redo.on_hover_text(format!("{COMMAND}+Y")).clicked() {
+                self.step_history(false);
+            }
+            ui.separator();
+
+            ui.label("Focus:");
+            for (mode, name, hint) in [
+                (Focus::Off, "Off", "Show the whole document"),
+                (Focus::Highlights, "Highlights", "Fold away all but highlights and excerpts"),
+                (Focus::Search, "Search results", "Fold away all but the search results"),
+            ] {
+                let on = mode != Focus::Search || !self.hits.is_empty();
+                let label = egui::Button::selectable(self.focus == mode, name);
+                if ui.add_enabled(on, label).on_hover_text(hint).clicked() {
+                    self.focus = mode;
+                }
+            }
+            if self.focus != Focus::Off {
+                ui.add(egui::Slider::new(&mut self.context, 0.0..=300.0).show_value(false))
+                    .on_hover_text(format!("How much surrounding text to show ({ALT}+wheel)"));
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Help").on_hover_text("F1").clicked() {
+                    self.help = !self.help;
+                }
+                ui.separator();
+                if !self.query.trim().is_empty() {
+                    if ui.button("Next").on_hover_text("Enter").clicked() {
+                        self.next_hit(false);
+                    }
+                    if ui.button("Previous").on_hover_text("Shift+Enter").clicked() {
+                        self.next_hit(true);
+                    }
+                    let count = match (self.hit, self.hits.len()) {
+                        (_, 0) => "No results".into(),
+                        (Some(i), n) => format!("{} of {n}", i + 1),
+                        (None, n) => format!("{n} found"),
+                    };
+                    ui.label(RichText::new(count).color(theme::MUTED));
+                }
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .id(egui::Id::unique("search"))
+                        .hint_text(format!("Search all documents ({COMMAND}+F)"))
+                        .desired_width(230.0),
+                );
+                if search.changed() {
+                    self.run_search();
+                }
+                if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    self.next_hit(ui.input(|i| i.modifiers.shift));
+                    search.request_focus();
+                }
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(next) = self.asking.clone() {
+            egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.heading("Save your changes?");
+                ui.label(format!("“{}” has changes that have not been saved.", self.name()));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() && self.save(ctx, false) {
+                        self.asking = None;
+                        self.proceed(ctx, next.clone());
+                    }
+                    if ui.button("Discard changes").clicked() {
+                        self.asking = None;
+                        self.proceed(ctx, next.clone());
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.asking = None;
+                    }
+                });
+            });
+        }
+        if self.help {
+            let mut open = true;
+            egui::Window::new("How to use LiquidNote")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    egui::Grid::new("help").num_columns(2).spacing([24.0, 7.0]).show(ui, |ui| {
+                        for (what, how) in help_lines() {
+                            if how.is_empty() {
+                                ui.label(RichText::new(what).strong().color(theme::ACCENT));
+                            } else {
+                                ui.label(what);
+                                ui.label(how);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            self.help &= open;
+        }
+        if let Some((text, since)) = &self.message {
+            let age = ctx.input(|i| i.time) - since;
+            if age > 5.0 {
+                self.message = None;
+            } else {
+                egui::Area::new(egui::Id::unique("message"))
+                    .order(egui::Order::Foreground)
+                    .interactable(false)
+                    .anchor(Align2::CENTER_BOTTOM, [0.0, -28.0])
+                    .show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(text));
+                    });
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+    }
+
+    fn title(&self) -> String {
+        let star = if self.dirty { "*" } else { "" };
+        format!("{}{star} - {}", self.name(), platform::APP_NAME)
+    }
+}
+
+fn help_lines() -> Vec<(&'static str, String)> {
+    let head = |s| (s, String::new());
+    let line = |a, b: &str| (a, b.to_string());
+    vec![
+        head("In the document"),
+        line("Take an excerpt", "Select text, then drag it to the workspace, or press E"),
+        ("Excerpt a figure", format!("{ALT}+drag a box around it, then drag it or press E")),
+        line("Highlight", "Select text, then press H"),
+        line("Fold pages away", "Drag down the strip on the left edge; click a fold to open it"),
+        ("Show more or less in Focus", format!("{ALT}+wheel")),
+        head("In the workspace"),
+        line("Write a note", "Double-click an empty spot, or press N"),
+        line("Go to the source", "Double-click an excerpt"),
+        line("Add your words to an excerpt", "Select it, then press Enter"),
+        line("Link two cards", "Drag from the dot on a card's right edge to another card"),
+        line("Group cards", "Drop one beside another; drag it away to separate"),
+        line("Move around", "Drag an empty spot, or use the wheel"),
+        head("Everywhere"),
+        ("Zoom", format!("{COMMAND}+wheel")),
+        ("Undo and redo", format!("{COMMAND}+Z and {COMMAND}+Y")),
+    ]
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
+        self.poll_pdf(ctx);
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
+            if self.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.asking = Some(Next::Quit);
+            }
+        }
+        let dropped: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            self.open_files(ctx, dropped);
+        }
+        if self.asking.is_none() {
+            self.keys(ctx);
+        }
+
+        let bar = egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .fill(ui.visuals().panel_fill);
+        egui::Panel::top("toolbar").frame(bar).show(ui, |ui| self.toolbar(ui));
+        if let Some(e) = &self.engine_error {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.centered_and_justified(|ui| ui.label(format!("PDFs cannot be shown. {e}")));
+            });
+            return;
+        }
+        let half = ui.available_width() * 0.55;
+        egui::Panel::left("document")
+            .frame(egui::Frame::NONE)
+            .resizable(true)
+            .default_size(half)
+            .size_range(320.0..=(ui.available_width() - 280.0).max(321.0))
+            .show(ui, |ui| self.document_pane(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.workspace_pane(ui));
+
+        // A drag that ended outside both panes, or in a dialog, is over.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.drag = None;
+        }
+        self.dialogs(ctx);
+        self.images.end_frame(&self.pdf);
+
+        let title = self.title();
+        if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+}
