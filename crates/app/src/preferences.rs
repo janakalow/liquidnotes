@@ -2,7 +2,7 @@
 
 use crate::{app::App, platform, theme};
 use eframe::egui::{self, vec2, RichText, Sense, Stroke};
-use liquidnote_core::Settings;
+use liquidnote_core::{LinkColor, Settings};
 
 const MINUTES: [u32; 6] = [1, 2, 5, 10, 15, 30];
 
@@ -23,6 +23,7 @@ impl App {
         if new.dark != self.settings.dark {
             theme::apply(ctx, new.dark);
         }
+        theme::set_link(new.link_color);
         self.settings = new;
         if let Some(Err(e)) = platform::settings_file().map(|f| self.settings.save(&f)) {
             self.say(ctx, format!("Your preferences could not be remembered: {e}"));
@@ -73,6 +74,21 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut new.dark, false, "Light mode");
                     ui.selectable_value(&mut new.dark, true, "Dark mode");
+                });
+                ui.end_row();
+                ui.label("Link colour");
+                ui.horizontal(|ui| {
+                    for c in LinkColor::ALL {
+                        // Room on the left for a disc of the colour.
+                        let b =
+                            egui::Button::selectable(new.link_color == c, format!("      {c:?}"));
+                        let b = ui.add(b);
+                        let at = b.rect.left_center() + vec2(15.0, 0.0);
+                        ui.painter().circle_filled(at, 7.0, theme::link_color(c));
+                        if b.clicked() {
+                            new.link_color = c;
+                        }
+                    }
                 });
                 ui.end_row();
                 ui.label("Autosave");

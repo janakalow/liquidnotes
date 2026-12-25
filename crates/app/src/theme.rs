@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, Stroke};
-use liquidnote_core::Color;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use liquidnote_core::{Color, LinkColor};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// Set by `apply`. Only the interface's own thread draws.
 static DARK: AtomicBool = AtomicBool::new(false);
@@ -45,8 +45,29 @@ pub fn label() -> Color32 {
 pub const ON_PAGE: Color32 = Color32::from_rgb(0, 110, 120);
 /// The bar on cards that come from a document.
 pub const SOURCE: Color32 = Color32::from_rgb(38, 201, 64);
+/// Set by `set_link`, as red, green and blue.
+static LINK: AtomicU32 = AtomicU32::new(0);
+
+/// Bright, and clear on white pages as well as in dark mode.
+pub fn link_color(c: LinkColor) -> Color32 {
+    match c {
+        LinkColor::Red => Color32::from_rgb(240, 32, 40),
+        LinkColor::Blue => Color32::from_rgb(20, 118, 255),
+        LinkColor::Green => Color32::from_rgb(0, 178, 60),
+    }
+}
+
+pub fn set_link(c: LinkColor) {
+    let [r, g, b, _] = link_color(c).to_array();
+    LINK.store(u32::from_be_bytes([0, r, g, b]), Relaxed);
+}
+
 /// Links, which run over the interface and over pages.
-pub const LINK: Color32 = Color32::from_rgb(76, 122, 178);
+pub fn link() -> Color32 {
+    let [_, r, g, b] = LINK.load(Relaxed).to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
 /// Search results.
 pub const FOUND: Color32 = Color32::from_rgb(255, 140, 0);
 

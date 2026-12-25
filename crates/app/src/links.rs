@@ -3,7 +3,7 @@
 use crate::{
     app::{App, Drag},
     theme,
-    workspace::{inset, link_dot, middle_of},
+    workspace::{inset, link_dot},
 };
 use eframe::egui::{
     self, epaint::CubicBezierShape, pos2, vec2, Align2, Color32, CursorIcon, FontId, Painter, Pos2,
@@ -64,20 +64,23 @@ fn curve(page: Pos2, card: Pos2) -> [Pos2; 4] {
     [page, page + pull, card - pull, card]
 }
 
+/// A point on a curve: 0 is its start and 1 its end.
+fn along(c: &[Pos2; 4], t: f32) -> Pos2 {
+    CubicBezierShape::from_points_stroke(*c, false, Color32::TRANSPARENT, Stroke::NONE).sample(t)
+}
+
 /// Whether a point is close enough to a curve to mean it.
 pub fn is_near(c: &[Pos2; 4], at: Pos2) -> bool {
-    let bezier =
-        CubicBezierShape::from_points_stroke(*c, false, Color32::TRANSPARENT, Stroke::NONE);
-    let points: Vec<Pos2> = (0..=48).map(|i| bezier.sample(i as f32 / 48.0)).collect();
+    let points: Vec<Pos2> = (0..=48).map(|i| along(c, i as f32 / 48.0)).collect();
     points.windows(2).any(|w| {
-        let (a, along) = (w[0], w[1] - w[0]);
-        let t = ((at - a).dot(along) / along.length_sq().max(0.01)).clamp(0.0, 1.0);
-        (a + along * t).distance(at) < 7.0
+        let (a, step) = (w[0], w[1] - w[0]);
+        let t = ((at - a).dot(step) / step.length_sq().max(0.01)).clamp(0.0, 1.0);
+        (a + step * t).distance(at) < 7.0
     })
 }
 
 fn paint_curve(painter: &Painter, points: [Pos2; 4], width: f32, strength: f32) {
-    let line = Stroke::new(width, theme::wash(theme::LINK, strength));
+    let line = Stroke::new(width, theme::wash(theme::link(), strength));
     let curve = CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, line);
     painter.add(Shape::CubicBezier(curve));
 }
@@ -211,21 +214,21 @@ impl App {
                     }
                 };
                 let points = if at.x < start.x { curve(at, start) } else { curve(start, at) };
-                paint_curve(top, points, 2.5, 0.7);
-                top.circle_filled(start, DOT, theme::LINK);
+                paint_curve(top, points, 2.5, 0.8);
+                top.circle_filled(start, DOT, theme::link());
                 if over_page {
-                    paint_marker(top, at, MARKER, vec2(-1.0, 0.0), theme::LINK);
+                    paint_marker(top, at, MARKER, vec2(-1.0, 0.0), theme::link());
                 } else {
-                    top.circle_filled(at, DOT, theme::LINK);
+                    top.circle_filled(at, DOT, theme::link());
                 }
             }
             Fixed::Page(p) => {
                 let place = self.docs.get(&p.doc).and_then(|d| d.on_screen(p));
                 let Some((start, view)) = place else { return };
                 let start = view.clamp(start);
-                paint_curve(top, curve(start, at), 2.5, 0.7);
-                paint_marker(top, start, MARKER, vec2(-1.0, 0.0), theme::LINK);
-                top.circle_filled(at, DOT, theme::LINK);
+                paint_curve(top, curve(start, at), 2.5, 0.8);
+                paint_marker(top, start, MARKER, vec2(-1.0, 0.0), theme::link());
+                top.circle_filled(at, DOT, theme::link());
             }
         }
     }
@@ -254,15 +257,15 @@ impl App {
             let whole = !s.card_out && s.page_out.is_none();
             // Lines that only lead out of view stay quiet.
             let strength = if on {
-                0.85
+                1.0
             } else if whole {
-                0.6
+                0.8
             } else {
-                0.28
+                0.35
             };
             paint_curve(ui.painter(), s.curve(), if on { 3.5 } else { 2.5 }, strength);
 
-            let color = if on || whole { theme::LINK } else { theme::wash(theme::LINK, 0.6) };
+            let color = if on || whole { theme::link() } else { theme::wash(theme::link(), 0.6) };
             let (radius, way) = match s.page_out {
                 None => (MARKER, vec2(-1.0, 0.0)),
                 Some(way) => (MARKER - 2.0, way),
@@ -302,7 +305,7 @@ impl App {
             let painter = ui.painter_at(pane);
             let g = painter.layout(text.into(), font, Color32::WHITE, pane.width() - 50.0);
             let r = Align2::CENTER_TOP.anchor_size(pane.center_top() + vec2(0.0, 16.0), g.size());
-            painter.rect_filled(r.expand2(vec2(12.0, 7.0)), 6.0, theme::LINK);
+            painter.rect_filled(r.expand2(vec2(12.0, 7.0)), 6.0, theme::ON_PAGE);
             painter.galley(r.min, g, Color32::WHITE);
         }
     }
@@ -314,7 +317,7 @@ impl App {
         let r = self.workspace.card_rect(pane, c);
         let at = r.clamp(r.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom());
         if pane.contains(at) {
-            ui.painter().circle_filled(at, DOT, theme::LINK);
+            ui.painter().circle_filled(at, DOT, theme::link());
             self.card_end(ui, l, at, place, true);
         }
     }
@@ -335,7 +338,7 @@ impl App {
         hover_end(dot, &format!("{place}\nClick to go there, or drag to move this end"));
     }
 
-    fn choose_link(&mut self, id: Id) {
+    pub fn choose_link(&mut self, id: Id) {
         self.finish_note();
         self.selection = None;
         self.workspace.clear_selection();
@@ -347,18 +350,26 @@ impl App {
         let Some(id) = self.workspace.link.filter(|_| self.drag.is_none()) else { return };
         let pane = self.workspace.pane();
         let p = &self.project;
-        let middle = if let Some(l) = p.page_links.iter().find(|l| l.id == id) {
+        let curve = if let Some(l) = p.page_links.iter().find(|l| l.id == id) {
             // Without a line to be beside, it goes beside the dot on the card.
             let dot = || {
                 let r = self.workspace.card_rect(pane, p.card(l.card)?);
-                Some(r.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom())
+                Some([r.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom(); 4])
             };
-            self.shown(l).map(|s| middle_of(&s.curve())).or_else(dot)
+            self.shown(l).map(|s| s.curve()).or_else(dot)
         } else {
             let l = p.links.iter().find(|l| l.id == id);
-            l.and_then(|l| self.link_ends(pane, l.from, l.to)).map(|c| middle_of(&c))
+            l.and_then(|l| self.link_ends(pane, l.from, l.to))
         };
-        let Some(at) = middle.map(|m| m + vec2(10.0, 10.0)) else { return };
+        let Some(curve) = curve else { return };
+        // It appears where the link was clicked, and stays at that part of it.
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let t = *self.workspace.trashcan.get_or_insert_with(|| {
+            let steps = (1..20).map(|i| i as f32 / 20.0);
+            let far = |t: &f32| pointer.map_or(0.0, |p| along(&curve, *t).distance(p));
+            steps.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0.5)
+        });
+        let at = along(&curve, t) + vec2(10.0, 10.0);
         let at = pos2(at.x, at.y.clamp(pane.top(), pane.bottom() - 90.0));
         egui::Area::new(egui::Id::unique("link-bar"))
             .order(egui::Order::Middle)
@@ -366,13 +377,34 @@ impl App {
             .constrain_to(ctx.content_rect())
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    if ui.button("Remove link").on_hover_text("Delete").clicked() {
+                    if trashcan(ui).on_hover_text("Remove this link (Delete)").clicked() {
                         self.edit(|p| p.remove_link(id));
                         self.workspace.link = None;
                     }
                 });
             });
     }
+}
+
+/// A button with a picture of a trashcan.
+fn trashcan(ui: &mut egui::Ui) -> egui::Response {
+    let (r, b) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let (p, c) = (ui.painter(), r.center());
+    if b.hovered() {
+        p.rect_filled(r, 4.0, theme::chosen());
+    }
+    let line = Stroke::new(1.7, theme::ink());
+    let at = |x: f32, y: f32| c + vec2(x, y);
+    p.line_segment([at(-8.0, -6.0), at(8.0, -6.0)], line);
+    let handle = vec![at(-3.0, -6.0), at(-3.0, -9.0), at(3.0, -9.0), at(3.0, -6.0)];
+    p.add(Shape::line(handle, line));
+    let can = vec![at(-6.0, -6.0), at(-5.0, 9.0), at(5.0, 9.0), at(6.0, -6.0)];
+    p.add(Shape::line(can, line));
+    for x in [-2.0, 2.0] {
+        p.line_segment([at(x, -2.5), at(x, 5.5)], Stroke::new(1.4, theme::ink()));
+    }
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Remove link"));
+    b.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn end_sense() -> Sense {

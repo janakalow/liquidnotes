@@ -56,6 +56,8 @@ pub struct WorkspaceView {
     pane: Rect,
     cards: Vec<Id>,
     pub link: Option<Id>,
+    /// How far along the selected link its trashcan is.
+    pub trashcan: Option<f32>,
     pub editing: Option<Editing>,
     /// Where the formatting bar is on screen.
     pub bar: Rect,
@@ -71,6 +73,7 @@ impl Default for WorkspaceView {
             pane: Rect::NOTHING,
             cards: vec![],
             link: None,
+            trashcan: None,
             editing: None,
             bar: Rect::NOTHING,
         }
@@ -197,6 +200,7 @@ impl WorkspaceView {
     pub fn clear_selection(&mut self) {
         self.cards.clear();
         self.link = None;
+        self.trashcan = None;
     }
     pub fn take_selected(&mut self) -> (Vec<Id>, Option<Id>) {
         (std::mem::take(&mut self.cards), self.link.take())
@@ -571,6 +575,11 @@ impl App {
                 }
                 None => {}
             }
+        } else if r.clicked() && !shift && !self.link_tool {
+            // Links to pages run over the cards.
+            if let Some(l) = self.page_link_at(at) {
+                self.choose_link(l);
+            }
         }
     }
 
@@ -594,12 +603,15 @@ impl App {
         for l in &self.project.links {
             let Some(points) = self.link_ends(pane, l.from, l.to) else { continue };
             let on = self.workspace.link == Some(l.id);
-            let line = Stroke::new(if on { 3.5 } else { 2.2 }, theme::wash(theme::LINK, 0.7));
+            let line = Stroke::new(
+                if on { 3.5 } else { 2.2 },
+                theme::wash(theme::link(), if on { 1.0 } else { 0.8 }),
+            );
             let curve =
                 CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, line);
             painter.add(Shape::CubicBezier(curve));
             for end in [points[0], points[3]] {
-                painter.circle_filled(end, 4.0, theme::LINK);
+                painter.circle_filled(end, 4.0, theme::link());
             }
         }
 
@@ -930,9 +942,4 @@ fn curve(a: Rect, b: Rect) -> [Pos2; 4] {
     };
     let pull = (start.distance(end) * 0.4).min(120.0);
     [start, start + way * pull, end - way * pull, end]
-}
-
-pub fn middle_of(c: &[Pos2; 4]) -> Pos2 {
-    let v = (c[0].to_vec2() + c[3].to_vec2()) / 8.0 + (c[1].to_vec2() + c[2].to_vec2()) * 0.375;
-    v.to_pos2()
 }

@@ -151,6 +151,7 @@ impl App {
     pub fn new(ctx: &egui::Context, files: Vec<PathBuf>) -> Self {
         let settings = platform::settings_file().map(|f| Settings::load(&f)).unwrap_or_default();
         theme::apply(ctx, settings.dark);
+        theme::set_link(settings.link_color);
         formatting::install_fonts(ctx);
         // Ctrl + and Ctrl - zoom the document here, not the whole interface.
         ctx.options_mut(|o| {
@@ -948,7 +949,7 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Link a card to a page", "Press Link (L), then drag from the card to the page"),
         line("Link two cards", "Press Link (L), then drag from one card to the other"),
         line("Follow or move a link", "Click an end to go across; drag an end to move it"),
-        line("Remove a link", "Click its line, then Remove link"),
+        line("Remove a link", "Click its line, then the trashcan"),
         line("Group cards", "Drop one beside another; drag it away to separate"),
         line("Move around", "Drag with the right mouse button, or use the wheel"),
         head("Everywhere"),

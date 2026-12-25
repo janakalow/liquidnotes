@@ -420,6 +420,8 @@ impl App {
             matches!(self.selection, Some(Selection::Text { .. } | Selection::Area { .. }))
                 && self.passage().is_some_and(|(a, _)| a.doc == id && a.contains(page, x, y));
 
+        // A drag that starts on a line still selects the words under it.
+        let on_link = self.page_link_at(at).filter(|_| bar.is_none() && !in_strip);
         if r.hovered() && self.drag.is_none() {
             ctx.set_cursor_icon(if self.link_tool {
                 CursorIcon::Crosshair
@@ -427,6 +429,8 @@ impl App {
                 CursorIcon::PointingHand
             } else if in_strip {
                 CursorIcon::ResizeVertical
+            } else if on_link.is_some() {
+                CursorIcon::PointingHand
             } else if on_selection {
                 CursorIcon::Grab
             } else if draws_box {
@@ -547,6 +551,8 @@ impl App {
                     });
                 }
             }
+        } else if let (true, Some(l)) = (r.clicked() && !self.link_tool, on_link) {
+            self.choose_link(l);
         } else if r.clicked() && !in_strip && self.selection.is_none() && !self.link_tool {
             let under = self.project.highlights.iter().rev();
             let mut under = under.filter(|h| h.anchor.doc == id && h.anchor.contains(page, x, y));

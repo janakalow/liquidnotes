@@ -20,6 +20,6 @@ pub use format::{Format, Style};
 pub use geom::Rect;
 pub use model::*;
 pub use picture::Picture;
-pub use settings::Settings;
+pub use settings::{LinkColor, Settings};
 pub use text::{PageText, TextChar, TextPos};
 pub use undo::History;

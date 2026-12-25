@@ -3,6 +3,19 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path, time::Duration};
 
+/// The colour of every link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkColor {
+    Red,
+    #[default]
+    Blue,
+    Green,
+}
+
+impl LinkColor {
+    pub const ALL: [LinkColor; 3] = [LinkColor::Red, LinkColor::Blue, LinkColor::Green];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -11,11 +24,18 @@ pub struct Settings {
     pub show_list: bool,
     pub autosave: bool,
     pub autosave_minutes: u32,
+    pub link_color: LinkColor,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dark: false, show_list: true, autosave: true, autosave_minutes: 5 }
+        Self {
+            dark: false,
+            show_list: true,
+            autosave: true,
+            autosave_minutes: 5,
+            link_color: LinkColor::default(),
+        }
     }
 }
 
@@ -48,12 +68,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("liquidnote-settings-{}", std::process::id()));
         let file = dir.join("settings.json");
         assert_eq!(Settings::load(&file), Settings::default());
-        let s = Settings { dark: true, show_list: false, autosave: false, autosave_minutes: 9 };
+        let s = Settings {
+            dark: true,
+            show_list: false,
+            autosave: false,
+            autosave_minutes: 9,
+            link_color: LinkColor::Green,
+        };
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);
         assert_eq!(s.autosave_after(), None);
         fs::write(&file, r#"{"dark": true}"#).unwrap();
         let s = Settings::load(&file);
+        assert_eq!(s.link_color, LinkColor::Blue);
         assert!(s.dark && s.autosave_after() == Some(Duration::from_secs(300)));
         fs::remove_dir_all(&dir).unwrap();
     }
