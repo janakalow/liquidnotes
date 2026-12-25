@@ -96,7 +96,7 @@ pub struct App {
     pub active: Option<Id>,
     /// Always draw boxes, even when a drag starts on words.
     pub box_tool: bool,
-    show_list: bool,
+    pub show_list: bool,
     pub images: Images,
     pub pictures: Pictures,
     pub paste_keys: PasteKeys,
@@ -293,6 +293,17 @@ impl App {
         self.sync_documents();
     }
 
+    fn has_project(&self) -> bool {
+        self.path.is_some() || self.dirty || self.project != Project::default()
+    }
+
+    /// Leaves the app open with nothing in it.
+    fn close_project(&mut self, ctx: &egui::Context) {
+        if self.has_project() {
+            self.ask_then(ctx, Next::New);
+        }
+    }
+
     fn ask_then(&mut self, ctx: &egui::Context, next: Next) {
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         if self.dirty {
@@ -323,7 +334,9 @@ impl App {
     fn name(&self) -> String {
         let from_path = self.path.as_deref().and_then(Path::file_stem);
         from_path.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| {
-            self.project.documents.first().map_or("Untitled".into(), |d| d.title.clone())
+            // The first one added, wherever it is in the list now.
+            let first = self.project.documents.iter().min_by_key(|d| d.id);
+            first.map_or("Untitled".into(), |d| d.title.clone())
         })
     }
 
@@ -556,7 +569,7 @@ impl App {
         let Some(kind) = self.excerpt_kind() else { return };
         let before = self.project.clone();
         let width = match &kind {
-            CardKind::Area { source } => source.parts[0].bounds().width().clamp(140.0, 420.0),
+            CardKind::Area { source } => crate::workspace::area_width(source),
             _ => crate::workspace::CARD_WIDTH,
         };
         let id = self.project.add_card(kind, 0.0, 0.0, width);
@@ -628,11 +641,18 @@ impl App {
                 self.ask_then(ctx, Next::Open(p));
             }
         }
+        if command(Key::W) {
+            self.close_project(ctx);
+        }
         if command(Key::O) {
             self.open_files(ctx, platform::pick_pdfs());
         }
         if command(Key::F) {
             ctx.memory_mut(|m| m.request_focus(egui::Id::unique("search")));
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11)) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.help = !self.help;
@@ -731,6 +751,11 @@ impl App {
                 if item(ui, "Save project as...", format!("{COMMAND}+Shift+S")) {
                     self.save(&ctx, true);
                 }
+                ui.add_enabled_ui(self.has_project(), |ui| {
+                    if item(ui, "Close project", format!("{COMMAND}+W")) {
+                        self.close_project(&ctx);
+                    }
+                });
                 ui.separator();
                 if item(ui, "Export notes as Markdown...", String::new()) {
                     self.export(&ctx);
@@ -746,12 +771,6 @@ impl App {
             let redo = ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo"));
             if redo.on_hover_text(format!("{COMMAND}+Y")).clicked() {
                 self.step_history(false);
-            }
-            ui.separator();
-
-            let list = egui::Button::selectable(self.show_list, "Documents");
-            if ui.add(list).on_hover_text("Show or hide the list of documents").clicked() {
-                self.show_list = !self.show_list;
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -868,6 +887,7 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Highlight", "Select text, then press H"),
         line("Fold pages away", "Drag down the strip on the left edge; click a fold to open it"),
         ("Show more or less in Focus", format!("{ALT}+wheel")),
+        line("Change the order of documents", "Drag them up or down the list"),
         line("Read several together", "Drag a document from the list onto the pages"),
         head("In the workspace"),
         line("Write a note", "Double-click an empty spot, or press N"),
@@ -883,6 +903,8 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Move around", "Drag an empty spot, or use the wheel"),
         head("Everywhere"),
         ("Zoom", format!("{COMMAND}+wheel")),
+        ("Close the project", format!("{COMMAND}+W")),
+        line("Fill the whole screen, or stop", "F11"),
         ("Undo and redo", format!("{COMMAND}+Z and {COMMAND}+Y")),
     ]
 }
@@ -923,8 +945,8 @@ impl eframe::App for App {
             egui::Panel::left("documents")
                 .frame(egui::Frame::new().inner_margin(8.0).fill(ui.visuals().panel_fill))
                 .resizable(true)
-                .default_size(210.0)
-                .size_range(170.0..=340.0)
+                .default_size(230.0)
+                .size_range(215.0..=340.0)
                 .show(ui, |ui| self.document_list(ui));
         }
         let half = ui.available_width() * 0.55;

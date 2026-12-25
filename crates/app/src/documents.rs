@@ -107,9 +107,13 @@ impl App {
     // ---- The list ----
 
     pub fn document_list(&mut self, ui: &mut egui::Ui) {
+        let panel = ui.max_rect().expand(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Documents").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if circle_button(ui, false).on_hover_text("Hide this list").clicked() {
+                    self.show_list = false;
+                }
                 let hint = format!("Choose one or more files ({COMMAND}+O), or drop them here");
                 if ui.button("Add PDFs...").on_hover_text(hint).clicked() {
                     self.open_files(ui.ctx(), platform::pick_pdfs());
@@ -119,19 +123,52 @@ impl App {
         ui.add_space(6.0);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let docs: Vec<Id> = self.project.documents.iter().map(|d| d.id).collect();
-            for (i, id) in docs.into_iter().enumerate() {
-                self.list_row(ui, id, i);
+            let mut rows = Vec::new();
+            for id in docs {
+                rows.extend(self.list_row(ui, id));
             }
+            self.reorder(ui, panel, &rows);
             if self.project.documents.len() > 1 {
                 ui.add_space(8.0);
-                let hint = "Drag a document onto the pages to read two together.";
+                let hint = "Drag to change the order, or onto the pages to read two together.";
                 ui.label(RichText::new(hint).small().color(theme::MUTED));
             }
         });
     }
 
-    fn list_row(&mut self, ui: &mut egui::Ui, id: Id, index: usize) {
-        let Some(d) = self.project.document(id) else { return };
+    /// While a document is dragged over the list, show the gap it would go to,
+    /// and move it there when it is let go.
+    fn reorder(&mut self, ui: &egui::Ui, panel: Rect, rows: &[Rect]) {
+        let Some(Drag::Document(id)) = self.drag else { return };
+        let Some(at) = ui.ctx().input(|i| i.pointer.interact_pos()) else { return };
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
+        if !panel.contains(at) {
+            return;
+        }
+        let gap = rows.iter().filter(|r| r.center().y < at.y).count();
+        if ui.ctx().input(|i| i.pointer.any_down()) {
+            let space = ui.spacing().item_spacing.y / 2.0;
+            let y = rows.get(gap).map_or(last.bottom() + space, |r| r.top() - space);
+            ui.painter().hline(first.x_range(), y, Stroke::new(3.0, theme::ACCENT));
+            // Scroll a long list when held at either end of it.
+            let seen = ui.clip_rect();
+            let speed = 400.0 * ui.ctx().input(|i| i.stable_dt.min(0.1));
+            if at.y < seen.top() + 24.0 {
+                ui.scroll_with_delta(vec2(0.0, speed));
+                ui.ctx().request_repaint();
+            } else if at.y > seen.bottom() - 24.0 {
+                ui.scroll_with_delta(vec2(0.0, -speed));
+                ui.ctx().request_repaint();
+            }
+        } else {
+            self.drag = None;
+            self.edit(|p| p.move_document(id, gap));
+        }
+    }
+
+    /// Returns where the row is, unless the document is gone.
+    fn list_row(&mut self, ui: &mut egui::Ui, id: Id) -> Option<Rect> {
+        let d = self.project.document(id)?;
         let (title, path) = (d.title.clone(), d.path.display().to_string());
         let open = self.is_open(id);
         let (r, row) =
@@ -150,7 +187,7 @@ impl App {
         p.rect_filled(
             Rect::from_min_size(r.min + vec2(5.0, 8.0), vec2(4.0, 26.0)),
             2.0,
-            theme::document(index),
+            theme::document(self.project.document_number(id)),
         );
 
         // Shows this document below the current one.
@@ -222,7 +259,9 @@ impl App {
         });
         if remove {
             self.remove_document(id);
+            return None;
         }
+        Some(r)
     }
 
     // ---- The open documents ----
@@ -292,14 +331,14 @@ impl App {
     }
 
     fn view_header(&mut self, ui: &mut egui::Ui, id: Id, several: bool) {
-        let index = self.project.documents.iter().position(|d| d.id == id).unwrap_or(0);
-        let title = self.project.documents[index].title.clone();
+        let title = self.project.document(id).map_or(String::new(), |d| d.title.clone());
+        let color = theme::document(self.project.document_number(id));
         let (r, header) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::click());
         let on = several && self.active == Some(id);
         let p = ui.painter_at(r);
         p.rect_filled(r, 0.0, if on { ui.visuals().selection.bg_fill } else { theme::GROUP });
-        p.rect_filled(r.with_max_x(r.left() + 4.0), 0.0, theme::document(index));
+        p.rect_filled(r.with_max_x(r.left() + 4.0), 0.0, color);
         let mut job =
             egui::text::LayoutJob::simple_singleline(title, FontId::proportional(13.5), theme::INK);
         job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 90.0);
@@ -354,6 +393,12 @@ impl App {
         frame.fill(ui.visuals().panel_fill).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
+                if !self.show_list {
+                    if circle_button(ui, true).on_hover_text("Show the documents").clicked() {
+                        self.show_list = true;
+                    }
+                    ui.separator();
+                }
                 ui.label("Select:");
                 let text = egui::Button::selectable(!self.box_tool, "Text");
                 let hint = "Drag over words. Starting on a figure or blank paper draws a box.";
@@ -385,4 +430,16 @@ impl App {
             });
         });
     }
+}
+
+/// A circle with a triangle that points left or right.
+fn circle_button(ui: &mut egui::Ui, right: bool) -> egui::Response {
+    let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let color = if b.hovered() { theme::ACCENT } else { theme::MUTED };
+    let (c, way) = (r.center(), if right { 1.0 } else { -1.0 });
+    ui.painter().circle(c, 10.5, egui::Color32::WHITE, Stroke::new(1.5, color));
+    let corners = [(5.0, 0.0), (-3.0, -5.0), (-3.0, 5.0)];
+    let triangle = corners.map(|(x, y)| c + vec2(x * way, y)).to_vec();
+    ui.painter().add(egui::Shape::convex_polygon(triangle, color, Stroke::NONE));
+    b
 }

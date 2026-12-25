@@ -195,6 +195,22 @@ impl Project {
         self.documents.iter().find(|d| d.id == id)
     }
 
+    /// Counts documents in the order they were added. Unlike a place in the
+    /// list, this stays the same when the list is put in another order.
+    pub fn document_number(&self, id: Id) -> usize {
+        self.documents.iter().filter(|d| d.id < id).count()
+    }
+
+    /// Move a document to a gap in the list; gap 0 is above the first.
+    pub fn move_document(&mut self, id: Id, mut gap: usize) {
+        let Some(from) = self.documents.iter().position(|d| d.id == id) else { return };
+        if from < gap {
+            gap -= 1;
+        }
+        let d = self.documents.remove(from);
+        self.documents.insert(gap.min(self.documents.len()), d);
+    }
+
     pub fn add_highlight(&mut self, anchor: Anchor, color: Color, text: String) -> Id {
         let id = self.new_id();
         self.highlights.push(Highlight { id, anchor, color, text });
@@ -399,6 +415,23 @@ mod tests {
         assert!(p.link(b, a).is_none() && p.link(a, a).is_none());
         p.remove_card(a);
         assert!(p.links.is_empty());
+    }
+
+    #[test]
+    fn documents_move_between_gaps_and_keep_their_number() {
+        let mut p = Project::default();
+        let [a, b, c] = ["a", "b", "c"].map(|n| p.add_document(n.into()));
+        let order = |p: &Project| p.documents.iter().map(|d| d.id).collect::<Vec<_>>();
+        p.move_document(a, 3);
+        assert_eq!(order(&p), [b, c, a]);
+        p.move_document(a, 0);
+        assert_eq!(order(&p), [a, b, c]);
+        p.move_document(b, 1);
+        p.move_document(b, 2);
+        assert_eq!(order(&p), [a, b, c]);
+        p.move_document(c, 1);
+        assert_eq!(order(&p), [a, c, b]);
+        assert_eq!([a, b, c].map(|d| p.document_number(d)), [0, 1, 2]);
     }
 
     #[test]

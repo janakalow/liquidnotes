@@ -10,7 +10,7 @@ use eframe::egui::{
     self, epaint::CubicBezierShape, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Painter,
     Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
 };
-use liquidnote_core::{Card, CardKind, Format, History, Id, Project, Style};
+use liquidnote_core::{Anchor, Card, CardKind, Format, History, Id, Project, Style};
 use liquidnote_pdf::RenderRequest;
 use std::{ops::Range, sync::Arc};
 
@@ -618,12 +618,7 @@ impl App {
             }
             if let (Some(p), Some(s)) = (parts.picture, c.source()) {
                 let to = Rect::from_min_size(r.min + p.min.to_vec2() * zoom, p.size() * zoom);
-                let area = s.parts[0].bounds();
-                let scale = to.width() * ctx.pixels_per_point() / area.width().max(1.0);
-                // Steps, so that zooming does not redraw it for every notch.
-                let scale = 2f32.powf(scale.log2().ceil()).clamp(0.5, 8.0);
-                let request =
-                    RenderRequest { doc: s.doc, page: s.first_page(), crop: Some(area), scale };
+                let request = area_request(s, to.width() * ctx.pixels_per_point());
                 let open = self
                     .docs
                     .get(&s.doc)
@@ -639,10 +634,10 @@ impl App {
                 }
             }
             if let (Some((y, g)), Some(source)) = (&parts.source, c.source()) {
-                let index = self.project.documents.iter().position(|d| d.id == source.doc);
+                let color = theme::document(self.project.document_number(source.doc));
                 let start = at(*y);
                 let middle = start + vec2(3.5, g.size().y / 2.0) * zoom;
-                painter.circle_filled(middle, 3.5 * zoom, theme::document(index.unwrap_or(0)));
+                painter.circle_filled(middle, 3.5 * zoom, color);
                 let text = start + vec2(MARK * zoom, 0.0);
                 formatting::paint(painter, text, g, &small(), zoom, theme::MUTED);
             }
@@ -779,11 +774,13 @@ impl App {
                 }
             }
             Some(Drag::Excerpt) if ctx.input(|i| i.pointer.is_decidedly_dragging()) => {
-                let text = self.passage().map(|p| p.1).unwrap_or_default();
-                let mut short: String = text.chars().take(90).collect();
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+                let Some((source, text)) = self.passage() else { return };
                 if text.is_empty() {
-                    short = "Figure".into();
-                } else if short.len() < text.len() {
+                    return self.paint_dragged_area(ctx, &top, &source, at);
+                }
+                let mut short: String = text.chars().take(90).collect();
+                if short.len() < text.len() {
                     short += "...";
                 }
                 let g = top.layout(short, FontId::proportional(13.0), theme::INK, 220.0);
@@ -791,10 +788,44 @@ impl App {
                 top.rect_filled(r, 4.0, Color32::from_white_alpha(240));
                 top.rect_stroke(r, 4.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Middle);
                 top.galley(r.min + vec2(9.0, 7.0), g, theme::INK);
-                ctx.set_cursor_icon(CursorIcon::Grabbing);
             }
             _ => {}
         }
+    }
+
+    /// The whole of a dragged area, at the size and place it will land.
+    fn paint_dragged_area(
+        &mut self,
+        ctx: &egui::Context,
+        top: &Painter,
+        source: &Anchor,
+        at: Pos2,
+    ) {
+        let area = source.parts[0].bounds();
+        let page = source.first_page();
+        let zoom = self.workspace.zoom.clamp(0.5, 1.5);
+        let width = (area_width(source) - BAR - 10.0 - PAD) * zoom;
+        let size = vec2(width, width * area.height() / area.width().max(1.0));
+        let to = Rect::from_min_size(at - vec2(width / 2.0, 0.0), size);
+
+        let card = to.expand(6.0);
+        top.rect_filled(card.translate(vec2(0.0, 3.0)), 4.0, Color32::from_black_alpha(40));
+        top.rect_filled(card, 4.0, Color32::WHITE);
+        // Asked for now, the sharp picture is also ready for the card. Until it
+        // comes, the same part of the page on screen stands in for it.
+        let sharp = self.images.get(area_request(source, width * ctx.pixels_per_point()));
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        if let Some(t) = sharp {
+            top.image(t, to, whole, Color32::WHITE);
+        } else if let (Some(t), Some(d)) =
+            (self.images.page(source.doc, page), self.docs.get(&source.doc))
+        {
+            let (w, h) = d.sizes[page];
+            let part =
+                Rect::from_min_max(pos2(area.x0 / w, area.y0 / h), pos2(area.x1 / w, area.y1 / h));
+            top.image(t, to, part, Color32::WHITE);
+        }
+        top.rect_stroke(card, 4.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Middle);
     }
 
     fn workspace_buttons(&mut self, ui: &mut egui::Ui, pane: Rect) {
@@ -816,6 +847,19 @@ impl App {
             }
         });
     }
+}
+
+/// How wide a card for an area of a page starts out.
+pub fn area_width(source: &Anchor) -> f32 {
+    source.parts[0].bounds().width().clamp(140.0, 420.0)
+}
+
+/// The picture of an area, to be drawn `width` pixels wide.
+fn area_request(source: &Anchor, width: f32) -> RenderRequest {
+    let area = source.parts[0].bounds();
+    // Steps, so that zooming does not redraw it for every notch.
+    let scale = 2f32.powf((width / area.width().max(1.0)).log2().ceil()).clamp(0.5, 8.0);
+    RenderRequest { doc: source.doc, page: source.first_page(), crop: Some(area), scale }
 }
 
 fn source_bar(card: Rect, zoom: f32) -> Rect {

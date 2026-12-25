@@ -21,6 +21,8 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(platform::APP_NAME)
+            .with_maximized(true)
+            // For when the window is no longer maximised.
             .with_inner_size([1400.0, 880.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()

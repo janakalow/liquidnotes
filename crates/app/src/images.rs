@@ -44,6 +44,11 @@ impl Images {
         })
     }
 
+    /// The image of a whole page, if there is one, at whatever scale it is.
+    pub fn page(&self, doc: Id, page: usize) -> Option<TextureId> {
+        self.entries.get(&(doc, page, None)).map(|e| e.texture.id())
+    }
+
     pub fn insert(&mut self, ctx: &egui::Context, r: RenderRequest, image: Image) {
         let pixels = ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba);
         let texture = ctx.load_texture("page", pixels, TextureOptions::LINEAR);
