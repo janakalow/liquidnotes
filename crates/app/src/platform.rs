@@ -46,8 +46,8 @@ pub fn save_as(kind: &str, extension: &str, name: &str) -> Option<PathBuf> {
         .map(|p| if p.extension().is_some() { p } else { p.with_extension(extension) })
 }
 
-/// Where the list of recent projects is kept.
-pub fn recent_list() -> Option<PathBuf> {
+/// Where preferences, recent projects and safety copies are kept.
+pub fn settings_folder() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let settings = if cfg!(target_os = "windows") {
         var("APPDATA")
@@ -56,7 +56,19 @@ pub fn recent_list() -> Option<PathBuf> {
     } else {
         var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
     };
-    settings.map(|s| s.join(APP_NAME).join("recent.json"))
+    settings.map(|s| s.join(APP_NAME))
+}
+
+pub fn recent_list() -> Option<PathBuf> {
+    settings_folder().map(|f| f.join("recent.json"))
+}
+
+pub fn settings_file() -> Option<PathBuf> {
+    settings_folder().map(|f| f.join("settings.json"))
+}
+
+pub fn recovery_folder() -> Option<PathBuf> {
+    settings_folder().map(|f| f.join("Unsaved"))
 }
 
 /// Pictures on the clipboard: copied image files, or one image.

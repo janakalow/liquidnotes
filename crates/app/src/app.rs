@@ -1,4 +1,5 @@
 use crate::{
+    autosave::Autosave,
     doc_view::{DocState, Status},
     documents::View,
     formatting::{self, Change},
@@ -9,6 +10,7 @@ use crate::{
     workspace::WorkspaceView,
 };
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
+use liquidnote_core::Settings;
 use liquidnote_core::{
     export, model::PagePart, recent, search, store, Anchor, CardKind, Color, History, Id, Project,
     Rect, TextPos,
@@ -76,17 +78,22 @@ pub struct Hit {
 
 /// Something to do once unsaved changes have been dealt with.
 #[derive(Clone)]
-enum Next {
+pub enum Next {
     Quit,
     New,
     Open(PathBuf),
+    /// A safety copy from an earlier run.
+    Recover(PathBuf),
 }
 
 pub struct App {
     pub project: Project,
     pub history: History,
-    dirty: bool,
-    path: Option<PathBuf>,
+    pub dirty: bool,
+    pub path: Option<PathBuf>,
+    pub settings: Settings,
+    pub show_preferences: bool,
+    pub autosave: Autosave,
     pub pdf: PdfService,
     engine_error: Option<String>,
     pub docs: HashMap<Id, DocState>,
@@ -116,7 +123,7 @@ pub struct App {
     pub color: Color,
     pub workspace: WorkspaceView,
     message: Option<(String, f64)>,
-    asking: Option<Next>,
+    pub asking: Option<Next>,
     quitting: bool,
     help: bool,
     shown_title: String,
@@ -129,6 +136,13 @@ fn remember(project: &Path) {
     }
 }
 
+/// What a project without a file is called: after the first document added,
+/// wherever it is in the list now.
+pub fn name_of(project: &Project) -> String {
+    let first = project.documents.iter().min_by_key(|d| d.id);
+    first.map_or("Untitled".into(), |d| d.title.clone())
+}
+
 fn start_pdf(ctx: &egui::Context) -> PdfService {
     let ctx = ctx.clone();
     PdfService::start(move || ctx.request_repaint())
@@ -136,7 +150,8 @@ fn start_pdf(ctx: &egui::Context) -> PdfService {
 
 impl App {
     pub fn new(ctx: &egui::Context, files: Vec<PathBuf>) -> Self {
-        theme::apply(ctx);
+        let settings = platform::settings_file().map(|f| Settings::load(&f)).unwrap_or_default();
+        theme::apply(ctx, settings.dark);
         formatting::install_fonts(ctx);
         // Ctrl + and Ctrl - zoom the document here, not the whole interface.
         ctx.options_mut(|o| {
@@ -149,6 +164,9 @@ impl App {
             history: History::default(),
             dirty: false,
             path: None,
+            settings,
+            show_preferences: false,
+            autosave: Autosave::default(),
             pdf: start_pdf(ctx),
             engine_error: None,
             docs: HashMap::new(),
@@ -178,6 +196,7 @@ impl App {
         };
         app.open_files(ctx, files);
         app.dirty = false;
+        app.find_unsaved_work();
         app
     }
 
@@ -271,7 +290,13 @@ impl App {
         self.check_views();
     }
 
-    fn replace_project(&mut self, ctx: &egui::Context, project: Project, path: Option<PathBuf>) {
+    pub fn replace_project(
+        &mut self,
+        ctx: &egui::Context,
+        project: Project,
+        path: Option<PathBuf>,
+    ) {
+        self.drop_copy();
         // A fresh PDF thread, so no late answer about the old project arrives.
         self.pdf = start_pdf(ctx);
         self.images = Images::default();
@@ -304,7 +329,7 @@ impl App {
         }
     }
 
-    fn ask_then(&mut self, ctx: &egui::Context, next: Next) {
+    pub fn ask_then(&mut self, ctx: &egui::Context, next: Next) {
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         if self.dirty {
             self.asking = Some(next);
@@ -316,9 +341,11 @@ impl App {
     fn proceed(&mut self, ctx: &egui::Context, next: Next) {
         match next {
             Next::Quit => {
+                self.drop_copy();
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Next::Recover(path) => self.recover(ctx, path),
             Next::New => self.replace_project(ctx, Project::default(), None),
             Next::Open(path) => match store::load(&path) {
                 Ok(p) => {
@@ -333,11 +360,7 @@ impl App {
 
     fn name(&self) -> String {
         let from_path = self.path.as_deref().and_then(Path::file_stem);
-        from_path.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| {
-            // The first one added, wherever it is in the list now.
-            let first = self.project.documents.iter().min_by_key(|d| d.id);
-            first.map_or("Untitled".into(), |d| d.title.clone())
-        })
+        from_path.map_or_else(|| name_of(&self.project), |s| s.to_string_lossy().into_owned())
     }
 
     /// Returns whether the project is now safely on disk.
@@ -354,6 +377,7 @@ impl App {
             Ok(()) => {
                 self.say(ctx, format!("Saved to {}", path.display()));
                 remember(&path);
+                self.drop_copy();
                 self.path = Some(path);
                 self.dirty = false;
                 true
@@ -383,7 +407,7 @@ impl App {
             let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
             let note = if there { folder.to_string_lossy() } else { "not found".into() };
             let name = RichText::new(name);
-            let name = if there { name } else { name.color(theme::MUTED) };
+            let name = if there { name } else { name.color(theme::muted()) };
             let b = ui.add(egui::Button::new(name).shortcut_text(note));
             if b.on_hover_text(path.display().to_string()).clicked() {
                 open = Some(path);
@@ -641,6 +665,9 @@ impl App {
                 self.ask_then(ctx, Next::Open(p));
             }
         }
+        if command(Key::Comma) {
+            self.show_preferences = true;
+        }
         if command(Key::W) {
             self.close_project(ctx);
         }
@@ -757,6 +784,10 @@ impl App {
                     }
                 });
                 ui.separator();
+                if item(ui, "Preferences...", format!("{COMMAND}+,")) {
+                    self.show_preferences = true;
+                }
+                ui.separator();
                 if item(ui, "Export notes as Markdown...", String::new()) {
                     self.export(&ctx);
                 }
@@ -774,6 +805,7 @@ impl App {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.theme_switch(ui);
                 if ui.button("Help").on_hover_text("F1").clicked() {
                     self.help = !self.help;
                 }
@@ -790,7 +822,7 @@ impl App {
                         (Some(i), n) => format!("{} of {n}", i + 1),
                         (None, n) => format!("{n} found"),
                     };
-                    ui.label(RichText::new(count).color(theme::MUTED));
+                    ui.label(RichText::new(count).color(theme::muted()));
                 }
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
@@ -842,7 +874,7 @@ impl App {
                     egui::Grid::new("help").num_columns(2).spacing([24.0, 7.0]).show(ui, |ui| {
                         for (what, how) in help_lines() {
                             if how.is_empty() {
-                                ui.label(RichText::new(what).strong().color(theme::ACCENT));
+                                ui.label(RichText::new(what).strong().color(theme::accent()));
                             } else {
                                 ui.label(what);
                                 ui.label(how);
@@ -905,6 +937,7 @@ fn help_lines() -> Vec<(&'static str, String)> {
         ("Zoom", format!("{COMMAND}+wheel")),
         ("Close the project", format!("{COMMAND}+W")),
         line("Fill the whole screen, or stop", "F11"),
+        ("Preferences", format!("{COMMAND}+,")),
         ("Undo and redo", format!("{COMMAND}+Z and {COMMAND}+Y")),
     ]
 }
@@ -927,7 +960,7 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.open_files(ctx, dropped);
         }
-        if self.asking.is_none() {
+        if self.asking.is_none() && !self.show_preferences && self.autosave.found.is_empty() {
             self.keys(ctx);
         }
 
@@ -963,6 +996,9 @@ impl eframe::App for App {
             self.drag = None;
         }
         self.dialogs(ctx);
+        self.preferences(ctx);
+        self.offer_unsaved_work(ctx);
+        self.autosave(ctx);
         self.images.end_frame(&self.pdf);
 
         // Sending a title makes the window repaint, so only when it changes.

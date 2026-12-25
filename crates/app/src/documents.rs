@@ -131,7 +131,7 @@ impl App {
             if self.project.documents.len() > 1 {
                 ui.add_space(8.0);
                 let hint = "Drag to change the order, or onto the pages to read two together.";
-                ui.label(RichText::new(hint).small().color(theme::MUTED));
+                ui.label(RichText::new(hint).small().color(theme::muted()));
             }
         });
     }
@@ -149,7 +149,7 @@ impl App {
         if ui.ctx().input(|i| i.pointer.any_down()) {
             let space = ui.spacing().item_spacing.y / 2.0;
             let y = rows.get(gap).map_or(last.bottom() + space, |r| r.top() - space);
-            ui.painter().hline(first.x_range(), y, Stroke::new(3.0, theme::ACCENT));
+            ui.painter().hline(first.x_range(), y, Stroke::new(3.0, theme::accent()));
             // Scroll a long list when held at either end of it.
             let seen = ui.clip_rect();
             let speed = 400.0 * ui.ctx().input(|i| i.stable_dt.min(0.1));
@@ -177,9 +177,9 @@ impl App {
         let fill = if self.active == Some(id) {
             ui.visuals().selection.bg_fill
         } else if open {
-            theme::GROUP
+            theme::group()
         } else if row.hovered() {
-            theme::DESK
+            theme::desk()
         } else {
             egui::Color32::TRANSPARENT
         };
@@ -195,17 +195,20 @@ impl App {
         let split = (!open).then(|| {
             let b =
                 ui.interact(icon.expand(6.0), ui.scope_id().with(("split", id)), Sense::click());
-            let line = Stroke::new(1.4, if b.hovered() { theme::ACCENT } else { theme::MUTED });
+            let line = Stroke::new(1.4, if b.hovered() { theme::accent() } else { theme::muted() });
             p.rect_stroke(icon, 1.0, line, StrokeKind::Middle);
             p.hline(icon.x_range(), icon.center().y, line);
             b.on_hover_text("Open below the current document")
         });
 
         let width = r.width() - if open { 24.0 } else { 48.0 };
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(title, FontId::proportional(14.0), theme::INK);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            title,
+            FontId::proportional(14.0),
+            theme::ink(),
+        );
         job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-        p.galley(r.min + vec2(16.0, 6.0), p.layout_job(job), theme::INK);
+        p.galley(r.min + vec2(16.0, 6.0), p.layout_job(job), theme::ink());
 
         let state = &self.docs[&id];
         let found = self.hits.iter().filter(|h| h.doc == id).count();
@@ -223,7 +226,7 @@ impl App {
             }
         };
         let small = FontId::proportional(11.5);
-        p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_TOP, about, small, theme::MUTED);
+        p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_TOP, about, small, theme::muted());
 
         // Where in the document the search results are, first page to last.
         if found > 0 {
@@ -231,7 +234,7 @@ impl App {
                 pos2(r.left() + 16.0, r.bottom() - 7.0),
                 vec2(r.width() - 26.0, 4.0),
             );
-            p.rect_filled(track, 2.0, theme::EDGE);
+            p.rect_filled(track, 2.0, theme::edge());
             let mut last = usize::MAX;
             for h in self.hits.iter().filter(|h| h.doc == id) {
                 if h.page != last {
@@ -267,7 +270,7 @@ impl App {
     // ---- The open documents ----
 
     pub fn document_pane(&mut self, ui: &mut egui::Ui) {
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
+        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::desk());
         if self.project.documents.is_empty() {
             self.welcome(ui);
             return;
@@ -315,7 +318,7 @@ impl App {
             let bar = Rect::from_x_y_ranges(area.x_range(), above.bottom()..=below.top());
             let r = ui.interact(bar, ui.scope_id().with(("divider", i)), Sense::drag());
             let on = r.hovered() || r.dragged();
-            ui.painter().rect_filled(bar, 0.0, if on { theme::ACCENT } else { theme::EDGE });
+            ui.painter().rect_filled(bar, 0.0, if on { theme::accent() } else { theme::edge() });
             if on {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
             }
@@ -337,13 +340,16 @@ impl App {
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::click());
         let on = several && self.active == Some(id);
         let p = ui.painter_at(r);
-        p.rect_filled(r, 0.0, if on { ui.visuals().selection.bg_fill } else { theme::GROUP });
+        p.rect_filled(r, 0.0, if on { ui.visuals().selection.bg_fill } else { theme::group() });
         p.rect_filled(r.with_max_x(r.left() + 4.0), 0.0, color);
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(title, FontId::proportional(13.5), theme::INK);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            title,
+            FontId::proportional(13.5),
+            theme::ink(),
+        );
         job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 90.0);
         let g = p.layout_job(job);
-        p.galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, theme::INK);
+        p.galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, theme::ink());
         if header.clicked() {
             self.active = Some(id);
         }
@@ -370,14 +376,14 @@ impl App {
             let top = ctx.layer_painter(layer);
             if let (Some(l), Some(first)) = (&landing, rects.first()) {
                 let r = Rect::from_x_y_ranges(first.x_range(), l.line - 3.0..=l.line + 3.0);
-                top.rect_filled(r, 0.0, theme::ACCENT);
+                top.rect_filled(r, 0.0, theme::accent());
             }
             let title = self.project.document(id).map_or("", |d| &d.title).to_string();
-            let g = top.layout_no_wrap(title, FontId::proportional(13.0), theme::INK);
+            let g = top.layout_no_wrap(title, FontId::proportional(13.0), theme::ink());
             let r = Rect::from_min_size(at + vec2(12.0, 10.0), g.size() + vec2(18.0, 12.0));
-            top.rect_filled(r, 4.0, egui::Color32::from_white_alpha(240));
-            top.rect_stroke(r, 4.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Middle);
-            top.galley(r.min + vec2(9.0, 6.0), g, theme::INK);
+            top.rect_filled(r, 4.0, theme::label());
+            top.rect_stroke(r, 4.0, Stroke::new(1.5, theme::accent()), StrokeKind::Middle);
+            top.galley(r.min + vec2(9.0, 6.0), g, theme::ink());
             ctx.set_cursor_icon(CursorIcon::Grabbing);
         } else {
             self.drag = None;
@@ -435,9 +441,9 @@ impl App {
 /// A circle with a triangle that points left or right.
 fn circle_button(ui: &mut egui::Ui, right: bool) -> egui::Response {
     let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-    let color = if b.hovered() { theme::ACCENT } else { theme::MUTED };
+    let color = if b.hovered() { theme::accent() } else { theme::muted() };
     let (c, way) = (r.center(), if right { 1.0 } else { -1.0 });
-    ui.painter().circle(c, 10.5, egui::Color32::WHITE, Stroke::new(1.5, color));
+    ui.painter().circle(c, 10.5, theme::card(), Stroke::new(1.5, color));
     let corners = [(5.0, 0.0), (-3.0, -5.0), (-3.0, 5.0)];
     let triangle = corners.map(|(x, y)| c + vec2(x * way, y)).to_vec();
     ui.painter().add(egui::Shape::convex_polygon(triangle, color, Stroke::NONE));

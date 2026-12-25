@@ -584,7 +584,12 @@ impl App {
                     let uv = egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
                     painter.image(t, sheet, uv, Color32::WHITE);
                 }
-                painter.rect_stroke(sheet, 0.0, Stroke::new(1.0, theme::EDGE), StrokeKind::Outside);
+                painter.rect_stroke(
+                    sheet,
+                    0.0,
+                    Stroke::new(1.0, theme::edge()),
+                    StrokeKind::Outside,
+                );
 
                 let paint = |a: &Anchor, c: Color32| {
                     for part in a.parts.iter().filter(|p| p.page == page) {
@@ -595,7 +600,7 @@ impl App {
                 };
                 for c in self.project.cards.iter().filter_map(|c| c.source()) {
                     if c.doc == id {
-                        paint(c, theme::wash(theme::ACCENT, 0.13));
+                        paint(c, theme::wash(theme::ON_PAGE, 0.13));
                     }
                 }
                 for h in self.project.highlights.iter().filter(|h| h.anchor.doc == id) {
@@ -617,13 +622,13 @@ impl App {
                     }
                 }
                 if let Some((a, left)) = flash {
-                    paint(a, theme::wash(theme::ACCENT, 0.4 * left));
+                    paint(a, theme::wash(theme::ON_PAGE, 0.4 * left));
                 }
                 if let Some(a) = &selected {
                     paint(a, theme::wash(Color32::from_rgb(40, 130, 200), 0.3));
                     if matches!(self.selection, Some(Selection::Area { .. })) {
                         for part in a.parts.iter().filter(|p| p.page == page) {
-                            let line = Stroke::new(1.5, theme::ACCENT);
+                            let line = Stroke::new(1.5, theme::ON_PAGE);
                             let r = place(&part.rects[0]);
                             painter.rect_stroke(r, 0.0, line, StrokeKind::Middle);
                         }
@@ -634,28 +639,28 @@ impl App {
 
         // The strip, and the fold being drawn on it.
         let strip = f.rect.with_max_x(f.rect.left() + STRIP);
-        painter.vline(strip.right(), f.rect.y_range(), Stroke::new(1.0, theme::EDGE));
+        painter.vline(strip.right(), f.rect.y_range(), Stroke::new(1.0, theme::edge()));
         if let (Some(Drag::Fold { from }), Some(at)) =
             (&self.drag, ctx.input(|i| i.pointer.interact_pos()))
         {
             let y = f.view_to_screen(d.layout.to_view(*from));
             let range = y.min(at.y)..=y.max(at.y);
             let area = egui::Rect::from_x_y_ranges(f.rect.x_range(), range.clone());
-            painter.rect_filled(area, 0.0, theme::wash(theme::ACCENT, 0.12));
+            painter.rect_filled(area, 0.0, theme::wash(theme::accent(), 0.12));
             let bar = egui::Rect::from_x_y_ranges(strip.x_range(), range);
-            painter.rect_filled(bar, 0.0, theme::wash(theme::ACCENT, 0.5));
+            painter.rect_filled(bar, 0.0, theme::wash(theme::accent(), 0.5));
         } else if ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| strip.contains(p)) {
-            painter.rect_filled(strip, 0.0, theme::wash(theme::ACCENT, 0.12));
+            painter.rect_filled(strip, 0.0, theme::wash(theme::accent(), 0.12));
         }
 
         let middle = (f.scroll + bottom.min(d.layout.view_height)) / 2.0;
         let page = d.page_at(d.layout.to_doc(middle));
         let label = format!("Page {} of {}", page + 1, d.sizes.len());
-        let galley = painter.layout_no_wrap(label, FontId::proportional(12.0), theme::INK);
+        let galley = painter.layout_no_wrap(label, FontId::proportional(12.0), theme::ink());
         let at = Align2::CENTER_BOTTOM
             .anchor_size(f.rect.center_bottom() - vec2(0.0, 10.0), galley.size());
-        painter.rect_filled(at.expand2(vec2(9.0, 4.0)), 6.0, Color32::from_white_alpha(235));
-        painter.galley(at.min, galley, theme::INK);
+        painter.rect_filled(at.expand2(vec2(9.0, 4.0)), 6.0, theme::label());
+        painter.galley(at.min, galley, theme::ink());
     }
 
     fn paint_scrollbar(&mut self, ui: &egui::Ui, id: Id, f: Frame) {
@@ -681,7 +686,7 @@ impl App {
         let handle =
             egui::Rect::from_min_size(pos2(track.left() + 3.0, top), vec2(7.0, handle_height));
         let strong = r.hovered() || r.dragged();
-        ui.painter().rect_filled(handle, 3.5, if strong { theme::MUTED } else { theme::EDGE });
+        ui.painter().rect_filled(handle, 3.5, if strong { theme::muted() } else { theme::edge() });
     }
 
     /// Actions beside whatever is selected.
@@ -721,7 +726,7 @@ impl App {
                             let (r, dot) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
                             ui.painter().circle_filled(r.center(), 8.0, theme::highlight(c));
                             if dot.hovered() || c == self.color {
-                                let line = Stroke::new(1.5, theme::INK);
+                                let line = Stroke::new(1.5, theme::ink());
                                 ui.painter().circle_stroke(r.center(), 9.5, line);
                             }
                             if dot.on_hover_text(format!("Highlight in {c:?} (H)")).clicked() {
@@ -748,9 +753,9 @@ fn touches_hidden(d: &DocState, spans: &[(f32, f32)]) -> bool {
 }
 
 fn paint_fold(painter: &Painter, area: egui::Rect, first: usize, last: usize) {
-    painter.rect_filled(area, 0.0, theme::FOLD);
+    painter.rect_filled(area, 0.0, theme::fold());
     for y in [area.top() + 0.5, area.bottom() - 0.5] {
-        painter.hline(area.x_range(), y, Stroke::new(1.0, theme::MUTED));
+        painter.hline(area.x_range(), y, Stroke::new(1.0, theme::muted()));
     }
     let text = if first == last {
         format!("Part of page {} folded", first + 1)
@@ -758,5 +763,5 @@ fn paint_fold(painter: &Painter, area: egui::Rect, first: usize, last: usize) {
         format!("Folded from page {} to page {}", first + 1, last + 1)
     };
     let font = FontId::proportional(12.0);
-    painter.text(area.center(), Align2::CENTER_CENTER, text, font, theme::INK);
+    painter.text(area.center(), Align2::CENTER_CENTER, text, font, theme::ink());
 }

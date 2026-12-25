@@ -294,7 +294,7 @@ impl App {
                         ui.separator();
                         if editing {
                             let hint = "Select words to format only those";
-                            ui.label(RichText::new(hint).small().color(theme::MUTED));
+                            ui.label(RichText::new(hint).small().color(theme::muted()));
                             return;
                         }
                         let (name, hint) = match self.project.card(id).map(|c| &c.kind) {

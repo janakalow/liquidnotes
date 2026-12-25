@@ -39,6 +39,13 @@ pub struct Editing {
     pub typing: Option<Style>,
 }
 
+impl Editing {
+    /// Whether the edit has done anything yet.
+    pub fn changed(&self, now: &Project) -> bool {
+        self.before != *now
+    }
+}
+
 pub struct WorkspaceView {
     /// Workspace position at the pane's top left.
     origin: Vec2,
@@ -106,7 +113,7 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
     match &c.kind {
         CardKind::Note => {}
         CardKind::Quote { text, .. } => {
-            let g = lay(text, &c.quote_format, theme::INK);
+            let g = lay(text, &c.quote_format, theme::ink());
             let h = g.size().y;
             out.quote = Some((y, g));
             y += h + 5.0;
@@ -127,7 +134,7 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
         let title = p.document(s.doc).map_or("Missing document", |d| &d.title);
         let short: String = title.chars().take(34).collect();
         let label = format!("{short}, p. {}", s.first_page() + 1);
-        let g = lay(&label, &small(), theme::MUTED);
+        let g = lay(&label, &small(), theme::muted());
         let h = g.size().y;
         out.source = Some((y, g));
         y += h;
@@ -138,9 +145,9 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
     out.note_top = y;
     if !c.note.is_empty() || c.is_note() {
         let (text, color) = if c.note.is_empty() {
-            ("Empty note", theme::MUTED)
+            ("Empty note", theme::muted())
         } else {
-            (c.note.as_str(), theme::INK)
+            (c.note.as_str(), theme::ink())
         };
         let g = lay(text, &c.note_format, color);
         y += g.size().y;
@@ -302,7 +309,7 @@ impl App {
         let painter = ui.painter_at(pane);
         self.workspace.size = pane.size();
         self.workspace.pane = pane;
-        painter.rect_filled(pane, 0.0, theme::CANVAS);
+        painter.rect_filled(pane, 0.0, theme::canvas());
 
         // Keep heights right as text, widths and notes change.
         for i in 0..self.project.cards.len() {
@@ -328,7 +335,7 @@ impl App {
                 Align2::CENTER_CENTER,
                 "Drag selected text or a box here to collect it.\nDouble-click to write a note.",
                 FontId::proportional(15.0),
-                theme::MUTED,
+                theme::muted(),
             );
         }
     }
@@ -559,20 +566,20 @@ impl App {
                 let x = ((o.x / step).floor() + i as f32) * step;
                 let y = ((o.y / step).floor() + j as f32) * step;
                 let p = self.workspace.to_screen(pane, x, y);
-                painter.circle_filled(p, 1.0, theme::GRID);
+                painter.circle_filled(p, 1.0, theme::grid());
             }
         }
         for (_, r) in self.halos(pane) {
-            painter.rect_filled(r, 10.0 * zoom, theme::GROUP);
+            painter.rect_filled(r, 10.0 * zoom, theme::group());
         }
         for l in &self.project.links {
             let Some(points) = self.link_ends(pane, l.from, l.to) else { continue };
             let on = self.workspace.link == Some(l.id);
-            let line = Stroke::new(if on { 3.0 } else { 1.8 }, theme::ACCENT);
+            let line = Stroke::new(if on { 3.0 } else { 1.8 }, theme::accent());
             let curve =
                 CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, line);
             painter.add(Shape::CubicBezier(curve));
-            painter.circle_filled(middle_of(&points), if on { 6.0 } else { 4.0 }, theme::ACCENT);
+            painter.circle_filled(middle_of(&points), if on { 6.0 } else { 4.0 }, theme::accent());
         }
 
         let hover = ctx.input(|i| i.pointer.hover_pos());
@@ -586,14 +593,14 @@ impl App {
             let on = self.workspace.cards.contains(&c.id);
             let over = hover.is_some_and(|p| r.expand(9.0).contains(p));
             painter.rect_filled(r.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(18));
-            painter.rect_filled(r, 4.0, Color32::WHITE);
+            painter.rect_filled(r, 4.0, theme::card());
             if c.source().is_some() {
                 paint_source_bar(painter, source_bar(r, zoom), zoom);
             }
             let edge = if on || (linking && over) {
-                Stroke::new(2.0, theme::ACCENT)
+                Stroke::new(2.0, theme::accent())
             } else {
-                Stroke::new(1.0, theme::EDGE)
+                Stroke::new(1.0, theme::edge())
             };
             painter.rect_stroke(r, 4.0, edge, StrokeKind::Middle);
 
@@ -601,7 +608,7 @@ impl App {
             let left = inset(c);
             let at = |y: f32| r.min + vec2(left, y) * zoom;
             if let (Some((y, g)), true) = (&parts.quote, editing != Some(c.id)) {
-                formatting::paint(painter, at(*y), g, &c.quote_format, zoom, theme::INK);
+                formatting::paint(painter, at(*y), g, &c.quote_format, zoom, theme::ink());
             }
             if let (Some(p), CardKind::Picture(picture)) = (parts.picture, &c.kind) {
                 let to = Rect::from_min_size(r.min + p.min.to_vec2() * zoom, p.size() * zoom);
@@ -612,7 +619,7 @@ impl App {
                         painter.image(t, to, uv, Color32::WHITE);
                     }
                     None => {
-                        painter.rect_filled(to, 0.0, theme::DESK);
+                        painter.rect_filled(to, 0.0, theme::desk());
                     }
                 }
             }
@@ -629,7 +636,7 @@ impl App {
                         painter.image(t, to, uv, Color32::WHITE);
                     }
                     None => {
-                        painter.rect_filled(to, 0.0, theme::DESK);
+                        painter.rect_filled(to, 0.0, theme::desk());
                     }
                 }
             }
@@ -639,23 +646,23 @@ impl App {
                 let middle = start + vec2(3.5, g.size().y / 2.0) * zoom;
                 painter.circle_filled(middle, 3.5 * zoom, color);
                 let text = start + vec2(MARK * zoom, 0.0);
-                formatting::paint(painter, text, g, &small(), zoom, theme::MUTED);
+                formatting::paint(painter, text, g, &small(), zoom, theme::muted());
             }
             if let (Some((y, g)), true) = (&parts.note, editing != Some(c.id)) {
                 if !c.is_note() {
                     let line = r.min.y + (y - 5.0) * zoom;
                     let across = egui::Rangef::new(r.left() + left * zoom, r.right() - PAD * zoom);
-                    painter.hline(across, line, Stroke::new(1.0, theme::EDGE));
+                    painter.hline(across, line, Stroke::new(1.0, theme::edge()));
                 }
-                let color = if c.note.is_empty() { theme::MUTED } else { theme::INK };
+                let color = if c.note.is_empty() { theme::muted() } else { theme::ink() };
                 formatting::paint(painter, at(*y), g, &c.note_format, zoom, color);
             }
             if over && !linking && self.drag.is_none() {
-                painter.circle_filled(link_dot(r), 6.0, theme::ACCENT);
-                painter.circle_stroke(link_dot(r), 6.0, Stroke::new(1.5, Color32::WHITE));
+                painter.circle_filled(link_dot(r), 6.0, theme::accent());
+                painter.circle_stroke(link_dot(r), 6.0, Stroke::new(1.5, theme::card()));
                 for d in [4.0, 8.0] {
                     let (a, b) = (r.max - vec2(d, 2.0), r.max - vec2(2.0, d));
-                    painter.line_segment([a, b], Stroke::new(1.0, theme::MUTED));
+                    painter.line_segment([a, b], Stroke::new(1.0, theme::muted()));
                 }
             }
         }
@@ -686,7 +693,7 @@ impl App {
         let quote = parts.quote.as_ref().map(|(y, _)| {
             let mut text = c.quote().unwrap_or("");
             let mut lay = |ui: &egui::Ui, t: &dyn egui::TextBuffer, width: f32| {
-                let job = formatting::job(t.as_str(), &c.quote_format, zoom, theme::INK, width);
+                let job = formatting::job(t.as_str(), &c.quote_format, zoom, theme::ink(), width);
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             let edit = egui::TextEdit::multiline(&mut text).id(quote_id).layouter(&mut lay);
@@ -701,7 +708,7 @@ impl App {
             f
         };
         let mut lay = |ui: &egui::Ui, t: &dyn egui::TextBuffer, width: f32| {
-            let job = formatting::job(t.as_str(), &followed(t.as_str()), zoom, theme::INK, width);
+            let job = formatting::job(t.as_str(), &followed(t.as_str()), zoom, theme::ink(), width);
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let edit = egui::TextEdit::multiline(&mut text)
@@ -769,8 +776,8 @@ impl App {
             Some(Drag::Link { from }) => {
                 if let Some(c) = self.project.card(*from) {
                     let start = link_dot(self.workspace.card_rect(pane, c));
-                    top.line_segment([start, at], Stroke::new(2.0, theme::ACCENT));
-                    top.circle_filled(at, 4.0, theme::ACCENT);
+                    top.line_segment([start, at], Stroke::new(2.0, theme::accent()));
+                    top.circle_filled(at, 4.0, theme::accent());
                 }
             }
             Some(Drag::Excerpt) if ctx.input(|i| i.pointer.is_decidedly_dragging()) => {
@@ -783,11 +790,11 @@ impl App {
                 if short.len() < text.len() {
                     short += "...";
                 }
-                let g = top.layout(short, FontId::proportional(13.0), theme::INK, 220.0);
+                let g = top.layout(short, FontId::proportional(13.0), theme::ink(), 220.0);
                 let r = Rect::from_min_size(at + vec2(12.0, 10.0), g.size() + vec2(18.0, 14.0));
-                top.rect_filled(r, 4.0, Color32::from_white_alpha(240));
-                top.rect_stroke(r, 4.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Middle);
-                top.galley(r.min + vec2(9.0, 7.0), g, theme::INK);
+                top.rect_filled(r, 4.0, theme::label());
+                top.rect_stroke(r, 4.0, Stroke::new(1.5, theme::accent()), StrokeKind::Middle);
+                top.galley(r.min + vec2(9.0, 7.0), g, theme::ink());
             }
             _ => {}
         }
@@ -810,7 +817,7 @@ impl App {
 
         let card = to.expand(6.0);
         top.rect_filled(card.translate(vec2(0.0, 3.0)), 4.0, Color32::from_black_alpha(40));
-        top.rect_filled(card, 4.0, Color32::WHITE);
+        top.rect_filled(card, 4.0, theme::card());
         // Asked for now, the sharp picture is also ready for the card. Until it
         // comes, the same part of the page on screen stands in for it.
         let sharp = self.images.get(area_request(source, width * ctx.pixels_per_point()));
@@ -825,7 +832,7 @@ impl App {
                 Rect::from_min_max(pos2(area.x0 / w, area.y0 / h), pos2(area.x1 / w, area.y1 / h));
             top.image(t, to, part, Color32::WHITE);
         }
-        top.rect_stroke(card, 4.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Middle);
+        top.rect_stroke(card, 4.0, Stroke::new(1.5, theme::accent()), StrokeKind::Middle);
     }
 
     fn workspace_buttons(&mut self, ui: &mut egui::Ui, pane: Rect) {

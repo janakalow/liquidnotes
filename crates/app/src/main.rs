@@ -2,12 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autosave;
 mod doc_view;
 mod documents;
 mod formatting;
 mod images;
 mod pictures;
 mod platform;
+mod preferences;
 mod theme;
 mod workspace;
 
