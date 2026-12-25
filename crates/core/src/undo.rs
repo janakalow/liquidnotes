@@ -22,12 +22,14 @@ impl History {
     pub fn undo(&mut self, now: &mut Project) -> bool {
         let Some(mut p) = self.undo.pop() else { return false };
         p.keep_ids_of(now);
+        p.show_change_from(now);
         self.redo.push(std::mem::replace(now, p));
         true
     }
     pub fn redo(&mut self, now: &mut Project) -> bool {
         let Some(mut p) = self.redo.pop() else { return false };
         p.keep_ids_of(now);
+        p.show_change_from(now);
         self.undo.push(std::mem::replace(now, p));
         true
     }
@@ -53,5 +55,33 @@ mod tests {
         assert!(h.undo(&mut p) && p.cards.is_empty());
         assert!(h.redo(&mut p) && p == after);
         assert!(!h.redo(&mut p));
+    }
+
+    #[test]
+    fn undo_shows_the_workspace_that_changes() {
+        let (mut h, mut p) = (History::default(), Project::default());
+        h.record(p.clone());
+        let second = p.add_workspace();
+        p.current = 0;
+        h.record(p.clone());
+        p.add_card(CardKind::Note, 0.0, 0.0, 10.0);
+        p.current = second;
+        h.undo(&mut p);
+        assert_eq!(p.current, 0);
+        p.current = second;
+        h.redo(&mut p);
+        assert!(p.current == 0 && p.cards.len() == 1);
+        // A change that is in no workspace leaves the view alone.
+        p.current = second;
+        h.record(p.clone());
+        p.add_document("a.pdf".into());
+        p.current = 0;
+        h.undo(&mut p);
+        assert_eq!(p.current, 0);
+        // Removed workspaces come back into view.
+        h.record(p.clone());
+        p.remove_workspace(second);
+        h.undo(&mut p);
+        assert_eq!(p.current, second);
     }
 }

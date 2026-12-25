@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use liquidnote_core::{Anchor, Card, CardKind, Format, History, Id, Project, Style};
 use liquidnote_pdf::RenderRequest;
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 pub const CARD_WIDTH: f32 = 280.0;
 const PAD: f32 = 12.0;
@@ -61,13 +61,20 @@ pub struct WorkspaceView {
     pub editing: Option<Editing>,
     /// Where the formatting bar is on screen.
     pub bar: Rect,
+    /// The workspace that this shows.
+    showing: Id,
+    /// Where the others were left, as origin and zoom.
+    left: HashMap<Id, (Vec2, f32)>,
 }
+
+/// Leaves a margin above and left of the first card.
+const START: Vec2 = vec2(-24.0, -24.0);
 
 impl Default for WorkspaceView {
     fn default() -> Self {
         let size = vec2(600.0, 700.0);
         Self {
-            origin: vec2(-24.0, -24.0),
+            origin: START,
             zoom: 1.0,
             size,
             pane: Rect::NOTHING,
@@ -76,6 +83,8 @@ impl Default for WorkspaceView {
             trashcan: None,
             editing: None,
             bar: Rect::NOTHING,
+            showing: 0,
+            left: HashMap::new(),
         }
     }
 }
@@ -174,6 +183,16 @@ fn small() -> Format {
 }
 
 impl WorkspaceView {
+    /// Go to another workspace, as it was left.
+    pub fn follow(&mut self, id: Id) {
+        if self.showing == id {
+            return;
+        }
+        self.left.insert(self.showing, (self.origin, self.zoom));
+        (self.origin, self.zoom) = self.left.get(&id).copied().unwrap_or((START, 1.0));
+        self.showing = id;
+        self.clear_selection();
+    }
     pub fn pane(&self) -> Rect {
         self.pane
     }
@@ -222,7 +241,7 @@ impl WorkspaceView {
         let mut y = self.origin.y + 24.0;
         loop {
             let r = liquidnote_core::Rect::new(x, y, x + me.w, y + me.h).expand(20.0);
-            let below = p.cards.iter().filter(|c| c.id != id && c.rect().overlaps(&r));
+            let below = p.cards_in(me.workspace).filter(|c| c.id != id && c.rect().overlaps(&r));
             match below.map(|c| c.y + c.h).max_by(f32::total_cmp) {
                 Some(b) => y = b + 24.0,
                 None => break,
@@ -240,7 +259,7 @@ impl WorkspaceView {
         if let (Some(at), Some(c)) = (at, p.card(id)) {
             let v = self.to_world(self.pane, at) - vec2(c.w, c.h) / 2.0;
             let r = liquidnote_core::Rect::new(v.x, v.y, v.x + c.w, v.y + c.h);
-            if !p.cards.iter().any(|o| o.id != id && o.rect().overlaps(&r)) {
+            if !p.here().any(|o| o.id != id && o.rect().overlaps(&r)) {
                 if let Some(c) = p.card_mut(id) {
                     (c.x, c.y) = (v.x, v.y);
                 }
@@ -267,7 +286,7 @@ impl WorkspaceView {
     }
 
     fn fit(&mut self, p: &Project) {
-        let all = p.cards.iter().map(Card::rect).reduce(|a, b| a.union(&b));
+        let all = p.here().map(Card::rect).reduce(|a, b| a.union(&b));
         let Some(r) = all.map(|r| r.expand(30.0)) else { return };
         let zoom = (self.size.x / r.width()).min(self.size.y / r.height());
         self.zoom = zoom.clamp(MIN_ZOOM, 1.0);
@@ -325,10 +344,15 @@ impl App {
         self.workspace.size = pane.size();
         self.workspace.pane = pane;
         painter.rect_filled(pane, 0.0, theme::canvas());
+        // Undo and opening a project can also change it.
+        self.workspace.follow(self.project.current);
 
         // Keep heights right as text, widths and notes change.
         for i in 0..self.project.cards.len() {
             let c = &self.project.cards[i];
+            if c.workspace != self.project.current {
+                continue;
+            }
             let (id, h) = (c.id, contents(&ctx, &self.project, c).height);
             let editing = self.workspace.editing.as_ref().is_some_and(|e| e.id == id);
             if (c.h - h).abs() > 0.5 && !editing {
@@ -344,7 +368,8 @@ impl App {
         self.paint_drag(&ctx);
         self.workspace_buttons(ui, pane);
 
-        if self.project.cards.is_empty() {
+        self.workspace_label(&painter, pane);
+        if self.project.here().next().is_none() {
             painter.text(
                 pane.center(),
                 Align2::CENTER_CENTER,
@@ -371,7 +396,7 @@ impl App {
 
     fn halos(&self, pane: Rect) -> Vec<(Id, Rect)> {
         let mut out: Vec<(Id, Rect)> = Vec::new();
-        for c in &self.project.cards {
+        for c in self.project.here() {
             let Some(g) = c.group else { continue };
             let r = self.workspace.card_rect(pane, c).expand(HALO * self.workspace.zoom);
             match out.iter_mut().find(|o| o.0 == g) {
@@ -383,8 +408,8 @@ impl App {
     }
 
     pub fn link_ends(&self, pane: Rect, a: Id, b: Id) -> Option<[Pos2; 4]> {
-        let ra = self.workspace.card_rect(pane, self.project.card(a)?);
-        let rb = self.workspace.card_rect(pane, self.project.card(b)?);
+        let ra = self.workspace.card_rect(pane, self.project.card_here(a)?);
+        let rb = self.workspace.card_rect(pane, self.project.card_here(b)?);
         Some(curve(ra, rb))
     }
 
@@ -404,16 +429,14 @@ impl App {
         let zoom = self.workspace.zoom;
         let under = self
             .project
-            .cards
-            .iter()
+            .here()
             .rev()
             .find(|c| self.workspace.card_rect(pane, c).contains(at))
             .map(|c| c.id);
         // The link dot and the corner stick out, so test them before the card.
         let on_dot = self
             .project
-            .cards
-            .iter()
+            .here()
             .rev()
             .find(|c| link_dot(self.workspace.card_rect(pane, c)).distance(at) < 9.0);
         let on_dot = on_dot.map(|c| c.id).filter(|d| under.is_none_or(|u| u == *d));
@@ -618,7 +641,7 @@ impl App {
         let hover = ctx.input(|i| i.pointer.hover_pos());
         let linking = self.link_tool || matches!(self.drag, Some(Drag::Link(_)));
         let editing = self.workspace.editing.as_ref().map(|e| e.id);
-        for c in &self.project.cards {
+        for c in self.project.here() {
             let r = self.workspace.card_rect(pane, c);
             if !r.expand(20.0).intersects(pane) {
                 continue;

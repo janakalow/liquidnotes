@@ -13,6 +13,7 @@ mod platform;
 mod preferences;
 mod theme;
 mod workspace;
+mod workspaces;
 
 use eframe::egui;
 

@@ -101,6 +101,30 @@ pub struct Card {
     pub h: f32,
     #[serde(default)]
     pub group: Option<Id>,
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub workspace: Id,
+}
+
+/// The first workspace has id 0, which no `new_id` gives. It is left out of
+/// files, so projects with one workspace look as they did before there could
+/// be more.
+fn is_first(id: &Id) -> bool {
+    *id == 0
+}
+
+/// A canvas with cards of its own. Documents belong to the whole project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: Id,
+    pub name: String,
+}
+
+fn first_workspace() -> Vec<Workspace> {
+    vec![Workspace { id: 0, name: "Workspace 1".into() }]
+}
+
+fn is_usual(w: &Vec<Workspace>) -> bool {
+    *w == first_workspace()
 }
 
 impl Card {
@@ -159,7 +183,7 @@ pub struct Fold {
     pub end: f32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     #[serde(default)]
     next_id: Id,
@@ -170,9 +194,142 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub page_links: Vec<PageLink>,
     pub folds: Vec<Fold>,
+    /// Never empty.
+    #[serde(default = "first_workspace", skip_serializing_if = "is_usual")]
+    pub workspaces: Vec<Workspace>,
+    /// The workspace on show, which new cards go to.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub current: Id,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            next_id: 0,
+            documents: vec![],
+            highlights: vec![],
+            cards: vec![],
+            links: vec![],
+            page_links: vec![],
+            folds: vec![],
+            workspaces: first_workspace(),
+            current: 0,
+        }
+    }
 }
 
 impl Project {
+    // ---- Workspaces ----
+
+    /// Whether there is only the workspace that every project starts with.
+    pub fn has_usual_workspaces(&self) -> bool {
+        is_usual(&self.workspaces)
+    }
+
+    pub fn workspace(&self, id: Id) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| w.id == id)
+    }
+
+    /// The cards of one workspace, from the back to the front.
+    pub fn cards_in(&self, workspace: Id) -> impl DoubleEndedIterator<Item = &Card> {
+        self.cards.iter().filter(move |c| c.workspace == workspace)
+    }
+
+    /// The cards of the workspace on show.
+    pub fn here(&self) -> impl DoubleEndedIterator<Item = &Card> {
+        self.cards_in(self.current)
+    }
+
+    /// A card, if it is in the workspace on show.
+    pub fn card_here(&self, id: Id) -> Option<&Card> {
+        self.card(id).filter(|c| c.workspace == self.current)
+    }
+
+    /// Add an empty workspace with a free name, and show it.
+    pub fn add_workspace(&mut self) -> Id {
+        let id = self.new_id();
+        let mut n = self.workspaces.len() + 1;
+        while self.workspaces.iter().any(|w| w.name == format!("Workspace {n}")) {
+            n += 1;
+        }
+        self.workspaces.push(Workspace { id, name: format!("Workspace {n}") });
+        self.current = id;
+        id
+    }
+
+    /// Remove a workspace with its cards and their links. The last one stays.
+    pub fn remove_workspace(&mut self, id: Id) {
+        let Some(at) = self.workspaces.iter().position(|w| w.id == id) else { return };
+        if self.workspaces.len() == 1 {
+            return;
+        }
+        let cards: Vec<Id> = self.cards_in(id).map(|c| c.id).collect();
+        for c in cards {
+            self.remove_card(c);
+        }
+        self.workspaces.remove(at);
+        if self.current == id {
+            self.current = self.workspaces[at.min(self.workspaces.len() - 1)].id;
+        }
+    }
+
+    /// Move cards to another workspace, below what is there. They keep their
+    /// places among themselves, their links, and the groups that move whole.
+    pub fn move_cards(&mut self, ids: &[Id], to: Id) {
+        if self.workspace(to).is_none() {
+            return;
+        }
+        let moving = |c: &Card| ids.contains(&c.id) && c.workspace != to;
+        let bounds = |cards: Vec<Rect>| cards.into_iter().reduce(|a, b| a.union(&b));
+        let there = bounds(self.cards_in(to).map(Card::rect).collect());
+        let mine = bounds(self.cards.iter().filter(|c| moving(c)).map(Card::rect).collect());
+        let Some(mine) = mine else { return };
+        let (dx, dy) = there.map_or((0.0, 0.0), |t| (t.x0 - mine.x0, t.y1 + 40.0 - mine.y0));
+        // What stays behind may still be a group, so the moved part is another.
+        let mut groups: Vec<(Id, Id)> = Vec::new();
+        for i in 0..self.cards.len() {
+            if !moving(&self.cards[i]) {
+                continue;
+            }
+            let group = self.cards[i].group.map(|g| {
+                groups.iter().find(|x| x.0 == g).map(|x| x.1).unwrap_or_else(|| {
+                    let new = self.new_id();
+                    groups.push((g, new));
+                    new
+                })
+            });
+            let c = &mut self.cards[i];
+            (c.x, c.y, c.workspace, c.group) = (c.x + dx, c.y + dy, to, group);
+        }
+        self.dissolve_single_groups();
+    }
+
+    /// Stay where the user is after going from `old` to this project, unless
+    /// what changed is in another workspace.
+    pub(crate) fn show_change_from(&mut self, old: &Project) {
+        let new = self.workspaces.iter().find(|w| old.workspace(w.id).is_none());
+        let differs = |id: Id| {
+            let links = |p: &Project| -> Vec<Id> {
+                let from = |c: Id| p.card(c).is_some_and(|c| c.workspace == id);
+                let cards = p.links.iter().filter(|l| from(l.from)).map(|l| l.id);
+                cards.chain(p.page_links.iter().filter(|l| from(l.card)).map(|l| l.id)).collect()
+            };
+            !self.cards_in(id).eq(old.cards_in(id)) || links(self) != links(old)
+        };
+        let stay = self.workspace(old.current).map(|w| w.id);
+        self.current = if let Some(w) = new {
+            w.id
+        } else if let Some(s) = stay.filter(|s| differs(*s)) {
+            s
+        } else if let Some(w) = self.workspaces.iter().find(|w| differs(w.id)) {
+            w.id
+        } else {
+            stay.unwrap_or(self.current)
+        };
+    }
+
+    // ---- Everything else ----
+
     pub fn new_id(&mut self) -> Id {
         self.next_id += 1;
         self.next_id
@@ -189,7 +346,23 @@ impl Project {
                 && a.parts.iter().all(|p| !p.rects.is_empty() && p.rects.iter().all(sound))
         };
         self.highlights.retain(|h| anchor(&h.anchor));
+        let mut places: Vec<Id> = Vec::new();
+        self.workspaces.retain(|w| {
+            let new = !places.contains(&w.id);
+            places.push(w.id);
+            new
+        });
+        if self.workspaces.is_empty() {
+            self.workspaces = first_workspace();
+        }
+        let places: Vec<Id> = self.workspaces.iter().map(|w| w.id).collect();
+        if !places.contains(&self.current) {
+            self.current = places[0];
+        }
         for c in &mut self.cards {
+            if !places.contains(&c.workspace) {
+                c.workspace = places[0];
+            }
             for (v, usual) in
                 [(&mut c.x, 0.0), (&mut c.y, 0.0), (&mut c.w, 280.0), (&mut c.h, 60.0)]
             {
@@ -220,6 +393,7 @@ impl Project {
         });
         self.folds.retain(|f| docs.contains(&f.doc) && f.start.is_finite() && f.end.is_finite());
         let ids = docs.iter().chain(&cards).copied();
+        let ids = ids.chain(places);
         let ids = ids.chain(self.highlights.iter().map(|h| h.id));
         let ids = ids.chain(self.links.iter().map(|l| l.id));
         let ids = ids.chain(self.page_links.iter().map(|l| l.id));
@@ -300,6 +474,7 @@ impl Project {
             w,
             h: 60.0,
             group: None,
+            workspace: self.current,
         });
         id
     }
@@ -365,8 +540,7 @@ impl Project {
         let Some(me) = self.card(id).cloned() else { return };
         let near = me.rect().expand(SNAP);
         let target = self
-            .cards
-            .iter()
+            .cards_in(me.workspace)
             .filter(|c| c.id != id && c.rect().overlaps(&near))
             .min_by(|a, b| centre_gap(&me, a).total_cmp(&centre_gap(&me, b)))
             .cloned();
@@ -387,7 +561,7 @@ impl Project {
         ];
         let free = |x: f32, y: f32| {
             let r = Rect::new(x, y, x + me.w, y + me.h);
-            !self.cards.iter().any(|c| c.id != id && c.rect().overlaps(&r))
+            !self.cards_in(me.workspace).any(|c| c.id != id && c.rect().overlaps(&r))
         };
         let place = slots
             .into_iter()
@@ -498,6 +672,54 @@ mod tests {
         assert!(p.link(b, a).is_none() && p.link(a, a).is_none());
         p.remove_card(a);
         assert!(p.links.is_empty());
+    }
+
+    #[test]
+    fn workspaces_keep_their_cards_apart() {
+        let mut p = Project::default();
+        let (a, b) = (note(&mut p, 0.0, 0.0), note(&mut p, 0.0, 200.0));
+        let second = p.add_workspace();
+        assert_eq!(p.workspaces[1].name, "Workspace 2");
+        let c = note(&mut p, 5.0, 5.0);
+        p.drop_card(c);
+        assert!(p.card(c).unwrap().group.is_none(), "the card under it is elsewhere");
+        p.link(a, c);
+
+        // Three cards in a group, of which two leave.
+        let d = note(&mut p, 0.0, 400.0);
+        p.move_cards(&[d], 0);
+        for i in [a, b, d] {
+            p.card_mut(i).unwrap().group = Some(77);
+        }
+        p.move_cards(&[a, b], second);
+        assert_eq!(p.card(d).unwrap().group, None);
+        let (ca, cb) = (p.card(a).unwrap(), p.card(b).unwrap());
+        assert!(ca.group.is_some() && ca.group == cb.group && ca.group != Some(77));
+        assert_eq!(cb.y - ca.y, 200.0);
+        assert!(p.cards_in(second).all(|x| x.id == c || x.y > p.card(c).unwrap().rect().y1));
+
+        p.remove_workspace(second);
+        assert_eq!((p.current, p.cards.len(), p.links.len()), (0, 1, 0));
+        p.remove_workspace(0);
+        assert_eq!(p.workspaces.len(), 1);
+    }
+
+    #[test]
+    fn repair_never_loses_a_card_whose_workspace_is_gone() {
+        let mut p = Project::default();
+        let a = note(&mut p, 0.0, 0.0);
+        p.add_workspace();
+        let sound = p.clone();
+        p.repair();
+        assert_eq!(p, sound);
+        p.card_mut(a).unwrap().workspace = 50;
+        p.current = 51;
+        p.workspaces.push(p.workspaces[1].clone());
+        p.repair();
+        assert!(p.card_here(a).is_some() && p.workspaces.len() == 2);
+        p.workspaces.clear();
+        p.repair();
+        assert!(p.card_here(a).is_some() && p.workspaces.len() == 1);
     }
 
     #[test]

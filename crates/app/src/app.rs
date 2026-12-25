@@ -138,6 +138,10 @@ pub struct App {
     pub workspace: WorkspaceView,
     message: Option<(String, f64)>,
     pub asking: Option<Next>,
+    /// A workspace whose name is being typed.
+    pub renaming: Option<crate::workspaces::Renaming>,
+    /// A workspace to delete once the user has agreed.
+    pub deleting: Option<Id>,
     quitting: bool,
     help: bool,
     shown_title: String,
@@ -213,6 +217,8 @@ impl App {
             workspace: WorkspaceView::default(),
             message: None,
             asking: None,
+            renaming: None,
+            deleting: None,
             quitting: false,
             help: false,
             shown_title: String::new(),
@@ -343,6 +349,8 @@ impl App {
         self.hits.clear();
         self.hit = None;
         self.workspace = WorkspaceView::default();
+        self.renaming = None;
+        self.deleting = None;
         self.sync_documents();
     }
 
@@ -358,6 +366,7 @@ impl App {
     }
 
     pub fn ask_then(&mut self, ctx: &egui::Context, next: Next) {
+        self.finish_renaming();
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         if self.dirty {
             self.asking = Some(next);
@@ -400,6 +409,7 @@ impl App {
 
     /// Returns whether the project is now safely on disk.
     pub fn save(&mut self, ctx: &egui::Context, choose: bool) -> bool {
+        self.finish_renaming();
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         let path = match &self.path {
             Some(p) if !choose => p.clone(),
@@ -473,6 +483,7 @@ impl App {
     }
 
     fn export(&mut self, ctx: &egui::Context) {
+        self.finish_renaming();
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         let name = self.name();
         if let Some(p) = platform::save_as("Markdown", "md", &name) {
@@ -723,6 +734,9 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F9)) {
             self.show_list(ctx, !self.settings.show_list);
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F8)) {
+            self.show_workspace_list(ctx, !self.settings.show_workspaces);
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.help = !self.help;
         }
@@ -845,6 +859,11 @@ impl App {
                 let list = if self.settings.show_list { "Hide PDF list" } else { "Show PDF list" };
                 if item(ui, list, "F9".into()) {
                     self.show_list(&ctx, !self.settings.show_list);
+                }
+                let shown = self.settings.show_workspaces;
+                let list = if shown { "Hide workspaces" } else { "Show workspaces" };
+                if item(ui, list, "F8".into()) {
+                    self.show_workspace_list(&ctx, !shown);
                 }
                 if item(ui, "Preferences...", format!("{COMMAND}+,")) {
                     self.show_preferences = true;
@@ -1001,6 +1020,11 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Remove a link", "Click its line, then the trashcan"),
         line("Group cards", "Drop one beside another; drag it away to separate"),
         line("Move around", "Drag with the right mouse button, or use the wheel"),
+        head("Several workspaces"),
+        line("Add one, or go to another", "The list on the right"),
+        line("Rename or delete one", "The three dots beside its name"),
+        line("Move cards to another", "Drag them onto its name"),
+        line("Hide or show the list", "The round button on its edge, or F8"),
         head("Everywhere"),
         ("Zoom", format!("{COMMAND}+wheel")),
         ("Close the project", format!("{COMMAND}+W")),
@@ -1030,6 +1054,7 @@ impl App {
         self.pictures.begin_frame(ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            self.finish_renaming();
             self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
             if self.dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1041,7 +1066,7 @@ impl App {
         if !dropped.is_empty() {
             self.open_files(ctx, dropped);
         }
-        let choosing = self.changed_elsewhere || self.versions.is_some();
+        let choosing = self.deleting.is_some() || self.changed_elsewhere || self.versions.is_some();
         if self.asking.is_none()
             && !self.show_preferences
             && !choosing
@@ -1074,6 +1099,18 @@ impl App {
                 self.show_list(ctx, show);
             }
         }
+        let before = self.settings.show_workspaces;
+        let mut show = before;
+        egui::Panel::right("workspaces")
+            .frame(egui::Frame::new().inner_margin(8.0).fill(ui.visuals().panel_fill))
+            .resizable(true)
+            .default_size(190.0)
+            .size_range(150.0..=320.0)
+            .show_collapsible(ui, &mut show, |ui| self.workspace_list(ui));
+        // Unless the round button or a key has just changed it.
+        if show != before {
+            self.show_workspace_list(ctx, show);
+        }
         for d in self.docs.values_mut() {
             d.out_of_view();
         }
@@ -1086,12 +1123,14 @@ impl App {
             .show(ui, |ui| self.document_pane(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.workspace_pane(ui));
         self.page_links(ui);
+        self.workspace_list_button(ui);
 
         // A drag that ended outside both panes, or in a dialog, is over.
         if !ctx.input(|i| i.pointer.any_down()) {
             self.drag = None;
         }
         self.dialogs(ctx);
+        self.confirm_deleting(ctx);
         self.preferences(ctx);
         self.offer_unsaved_work(ctx);
         self.choose_version(ctx);

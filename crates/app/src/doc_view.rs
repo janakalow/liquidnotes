@@ -12,7 +12,7 @@ use eframe::egui::{
 use liquidnote_core::{
     fold::hide_all_but,
     model::{page_offsets, Fold},
-    Anchor, Color, FoldLayout, Id, PagePoint, PageText, Rect, TextPos,
+    Anchor, Card, Color, FoldLayout, Id, PagePoint, PageText, Rect, TextPos,
 };
 use liquidnote_pdf::RenderRequest;
 
@@ -560,13 +560,12 @@ impl App {
                 self.selection = Some(Selection::Highlight(h.id));
             } else {
                 // Clicking an excerpted passage shows its card.
-                let card =
-                    self.project.cards.iter().find(|c| {
-                        c.source().is_some_and(|s| s.doc == id && s.contains(page, x, y))
-                    });
-                if let Some(c) = card {
-                    let c = c.id;
-                    self.workspace.reveal(&self.project, c);
+                let from_here =
+                    |c: &&Card| c.source().is_some_and(|s| s.doc == id && s.contains(page, x, y));
+                let p = &self.project;
+                let card = p.here().find(from_here).or_else(|| p.cards.iter().find(from_here));
+                if let Some(c) = card.map(|c| c.id) {
+                    self.reveal_card(c);
                 }
             }
         }

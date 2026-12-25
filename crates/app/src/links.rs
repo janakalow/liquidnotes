@@ -114,7 +114,7 @@ impl App {
         if !pane.is_positive() {
             return None;
         }
-        let c = self.project.card(l.card)?;
+        let c = self.project.card_here(l.card)?;
         let rect = self.workspace.card_rect(pane, c);
         let spot = rect.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom();
         // The card may have become smaller since.
@@ -265,6 +265,10 @@ impl App {
                 || self.workspace.selected_cards().contains(&l.card);
             let title = self.project.document(l.point.doc).map_or("", |d| &d.title);
             let place = format!("Linked to {title}, p. {}", l.point.page + 1);
+            if self.elsewhere(l.card).is_some() {
+                self.marker_for_elsewhere(ui, l);
+                continue;
+            }
             let Some(s) = self.shown(l) else {
                 self.lone_dot(ui, l, &place);
                 continue;
@@ -327,10 +331,34 @@ impl App {
         }
     }
 
+    /// The page end of a link whose card is in another workspace.
+    fn marker_for_elsewhere(&mut self, ui: &egui::Ui, l: &PageLink) {
+        let place = self.docs.get(&l.point.doc).and_then(|d| d.on_screen(&l.point));
+        let Some((at, view)) = place else { return };
+        if !view.shrink(MARKER).contains(at) {
+            return;
+        }
+        let (Some(name), Some(c)) = (self.elsewhere(l.card), self.project.card(l.card)) else {
+            return;
+        };
+        let hint = format!(
+            "Linked to “{}”\nin the workspace “{name}”. Click to go there",
+            summary(&self.project, c)
+        );
+        paint_marker(ui.painter(), at, MARKER, vec2(-1.0, 0.0), theme::wash(theme::link(), 0.45));
+        let r = Rect::from_center_size(at, Vec2::splat(MARKER * 2.0 + 2.0));
+        let marker = ui.interact(r, egui::Id::unique(("link-page", l.id)), end_sense());
+        if marker.clicked() {
+            self.reveal_card(l.card);
+            self.choose_link(l.id);
+        }
+        hover_end(marker, &hint);
+    }
+
     /// The link of a card to a document that is not open.
     fn lone_dot(&mut self, ui: &egui::Ui, l: &PageLink, place: &str) {
         let pane = self.workspace.pane();
-        let Some(c) = self.project.card(l.card) else { return };
+        let Some(c) = self.project.card_here(l.card) else { return };
         let r = self.workspace.card_rect(pane, c);
         let at = nearest_in(r, r.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom());
         if pane.contains(at) {

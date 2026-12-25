@@ -1,4 +1,4 @@
-use crate::model::{Card, CardKind, Project};
+use crate::model::{Card, CardKind, Id, Project};
 use std::fmt::Write;
 
 /// The name a picture's file gets beside the exported text.
@@ -15,12 +15,33 @@ pub fn pictures(p: &Project) -> Vec<(String, &[u8])> {
     files.collect()
 }
 
-/// The workspace as Markdown: groups together, top to bottom, with sources.
+/// The workspaces as Markdown: groups together, top to bottom, with sources.
 /// `folder` is where the files of [`pictures`] will be, seen from the text.
 pub fn markdown(p: &Project, title: &str, folder: &str) -> String {
     let mut out = format!("# {title}\n");
+    for w in &p.workspaces {
+        if p.workspaces.len() > 1 {
+            let _ = write!(out, "\n## {}\n", w.name);
+        }
+        write_cards(&mut out, p, w.id, folder);
+    }
+    if !p.highlights.is_empty() {
+        out.push_str("\n## Highlights\n\n");
+        for d in &p.documents {
+            let mut hs: Vec<_> = p.highlights.iter().filter(|h| h.anchor.doc == d.id).collect();
+            hs.sort_by_key(|h| h.anchor.first_page());
+            for h in hs {
+                let _ =
+                    writeln!(out, "- {} ({}, p. {})", h.text, d.title, h.anchor.first_page() + 1);
+            }
+        }
+    }
+    out
+}
+
+fn write_cards(out: &mut String, p: &Project, workspace: Id, folder: &str) {
     let mut blocks: Vec<Vec<&Card>> = Vec::new();
-    for c in &p.cards {
+    for c in p.cards_in(workspace) {
         match blocks.iter_mut().find(|b| c.group.is_some() && b[0].group == c.group) {
             Some(b) => b.push(c),
             None => blocks.push(vec![c]),
@@ -37,21 +58,9 @@ pub fn markdown(p: &Project, title: &str, folder: &str) -> String {
             out.push_str("\n---\n");
         }
         for c in block {
-            write_card(&mut out, p, c, folder);
+            write_card(out, p, c, folder);
         }
     }
-    if !p.highlights.is_empty() {
-        out.push_str("\n## Highlights\n\n");
-        for d in &p.documents {
-            let mut hs: Vec<_> = p.highlights.iter().filter(|h| h.anchor.doc == d.id).collect();
-            hs.sort_by_key(|h| h.anchor.first_page());
-            for h in hs {
-                let _ =
-                    writeln!(out, "- {} ({}, p. {})", h.text, d.title, h.anchor.first_page() + 1);
-            }
-        }
-    }
-    out
 }
 
 fn write_card(out: &mut String, p: &Project, c: &Card, folder: &str) {
@@ -128,6 +137,21 @@ mod tests {
         assert!(md.contains("Linked to: Paper, p. 2"));
         assert!(pictures(&p).is_empty());
         assert!(md.find("Mine").unwrap() < md.find("> Key fact").unwrap());
+    }
+
+    #[test]
+    fn each_workspace_has_a_heading_once_there_are_several() {
+        let mut p = Project::default();
+        let add = |p: &mut Project, words: &str| {
+            let id = p.add_card(CardKind::Note, 0.0, 0.0, 10.0);
+            p.card_mut(id).unwrap().note = words.into();
+        };
+        add(&mut p, "One");
+        assert_eq!(markdown(&p, "T", ""), "# T\n\nOne\n");
+        p.add_workspace();
+        add(&mut p, "Two");
+        let all = "# T\n\n## Workspace 1\n\nOne\n\n## Workspace 2\n\nTwo\n";
+        assert_eq!(markdown(&p, "T", ""), all);
     }
 
     #[test]

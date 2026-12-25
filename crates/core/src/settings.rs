@@ -22,6 +22,8 @@ pub struct Settings {
     pub dark: bool,
     /// Whether the list of documents is open.
     pub show_list: bool,
+    /// Whether the list of workspaces is open.
+    pub show_workspaces: bool,
     pub autosave: bool,
     pub autosave_minutes: u32,
     pub link_color: LinkColor,
@@ -32,6 +34,7 @@ impl Default for Settings {
         Self {
             dark: false,
             show_list: true,
+            show_workspaces: true,
             autosave: true,
             autosave_minutes: 5,
             link_color: LinkColor::default(),
@@ -71,6 +74,7 @@ mod tests {
         let s = Settings {
             dark: true,
             show_list: false,
+            show_workspaces: false,
             autosave: false,
             autosave_minutes: 9,
             link_color: LinkColor::Green,

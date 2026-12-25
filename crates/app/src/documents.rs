@@ -109,7 +109,7 @@ impl App {
     pub fn document_list(&mut self, ui: &mut egui::Ui) {
         let panel = ui.max_rect().expand(8.0);
         ui.horizontal(|ui| {
-            if circle_button(ui, false).on_hover_text("Hide this list (F9)").clicked() {
+            if circle_button(ui, false, 12.0).on_hover_text("Hide this list (F9)").clicked() {
                 self.show_list(ui.ctx(), false);
             }
             ui.label(RichText::new("Documents").strong());
@@ -400,7 +400,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 if !self.settings.show_list {
-                    if circle_button(ui, true)
+                    if circle_button(ui, true, 12.0)
                         .on_hover_text("Show the list of documents (F9)")
                         .clicked()
                     {
@@ -442,13 +442,14 @@ impl App {
 }
 
 /// A circle with a triangle that points left or right.
-fn circle_button(ui: &mut egui::Ui, right: bool) -> egui::Response {
-    let (r, b) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+pub fn circle_button(ui: &mut egui::Ui, right: bool, radius: f32) -> egui::Response {
+    let (r, b) = ui.allocate_exact_size(egui::Vec2::splat(radius * 2.0 + 2.0), Sense::click());
     let color = if b.hovered() { theme::ink() } else { theme::accent() };
     let (c, way) = (r.center(), if right { 1.0 } else { -1.0 });
-    ui.painter().circle_filled(c, 12.0, color);
+    ui.painter().circle_filled(c, radius, color);
+    let k = radius / 12.0;
     let corners = [(5.0, 0.0), (-3.0, -5.0), (-3.0, 5.0)];
-    let triangle = corners.map(|(x, y)| c + vec2(x * way, y)).to_vec();
+    let triangle = corners.map(|(x, y)| c + vec2(x * way, y) * k).to_vec();
     ui.painter().add(egui::Shape::convex_polygon(triangle, theme::card(), Stroke::NONE));
     b
 }

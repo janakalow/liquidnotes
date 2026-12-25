@@ -6,7 +6,18 @@ use std::{
 };
 
 pub const EXTENSION: &str = "liquidnote";
-const VERSION: u32 = 1;
+/// The newest kind of file that this app reads.
+const VERSION: u32 = 2;
+
+/// Apps that know of only one workspace would drop the others when saving, so
+/// projects that have more must not open there.
+fn version_of(p: &Project) -> u32 {
+    if p.has_usual_workspaces() {
+        1
+    } else {
+        2
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct File {
@@ -46,7 +57,7 @@ pub fn save_from(project: &Project, path: &Path, origin: Option<Origin>) -> io::
             }
         }
     }
-    let json = serde_json::to_vec_pretty(&File { version: VERSION, origin, project })?;
+    let json = serde_json::to_vec_pretty(&File { version: version_of(&project), origin, project })?;
     parse(&json)?;
     disk::write(path, &json)?;
     Ok(disk::fingerprint(&json))
@@ -121,6 +132,21 @@ mod tests {
         assert_eq!(serde_json::from_str::<Project>(&plain).unwrap(), p);
 
         p.card_mut(id).unwrap().note_format.apply(5, 1..3, |s| s.size = 20.0);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn only_projects_with_more_workspaces_need_a_newer_app() {
+        let mut p = Project::default();
+        p.add_card(crate::CardKind::Note, 1.0, 2.0, 3.0);
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("workspace") && !json.contains("current"));
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+        assert_eq!(version_of(&p), 1);
+        p.add_workspace();
+        p.add_card(crate::CardKind::Note, 1.0, 2.0, 3.0);
+        assert_eq!(version_of(&p), 2);
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
     }
