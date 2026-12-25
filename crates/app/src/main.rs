@@ -10,7 +10,10 @@ mod workspace;
 
 use eframe::egui;
 
-fn main() -> eframe::Result {
+/// Set on the second attempt, after the preferred graphics system failed.
+const RETRY: &str = "LIQUIDNOTE_GRAPHICS_RETRY";
+
+fn main() {
     let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -19,9 +22,27 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         platform::APP_NAME,
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, files)))),
-    )
+    );
+    let Err(error) = result else { return };
+
+    // Some computers offer a graphics system that then fails to start. Try
+    // once more with the older ones before giving up.
+    if std::env::var_os(RETRY).is_none() {
+        let again = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .env(RETRY, "1")
+                .env("WGPU_BACKEND", "vulkan,gl")
+                .spawn()
+        });
+        if again.is_ok() {
+            return;
+        }
+    }
+    platform::show_error(&format!("LiquidNote could not start its window.\n\n{error}"));
+    std::process::exit(1);
 }

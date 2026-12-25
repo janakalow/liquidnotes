@@ -101,6 +101,7 @@ pub struct App {
     asking: Option<Next>,
     quitting: bool,
     help: bool,
+    shown_title: String,
 }
 
 fn start_pdf(ctx: &egui::Context) -> PdfService {
@@ -140,6 +141,7 @@ impl App {
             asking: None,
             quitting: false,
             help: false,
+            shown_title: String::new(),
         };
         app.open_files(ctx, files);
         app.dirty = false;
@@ -817,9 +819,11 @@ impl eframe::App for App {
         self.dialogs(ctx);
         self.images.end_frame(&self.pdf);
 
+        // Sending a title makes the window repaint, so only when it changes.
         let title = self.title();
-        if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if title != self.shown_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.shown_title = title;
         }
     }
 }

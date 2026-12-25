@@ -30,3 +30,13 @@ pub fn save_as(kind: &str, extension: &str, name: &str) -> Option<PathBuf> {
         .save_file()
         .map(|p| if p.extension().is_some() { p } else { p.with_extension(extension) })
 }
+
+/// For failures before there is a window to show them in.
+pub fn show_error(text: &str) {
+    eprintln!("{text}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(APP_NAME)
+        .set_description(text)
+        .show();
+}
