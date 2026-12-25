@@ -55,7 +55,7 @@ impl Settings {
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(file, serde_json::to_vec_pretty(self)?)
+        crate::disk::write(file, &serde_json::to_vec_pretty(self)?)
     }
 }
 

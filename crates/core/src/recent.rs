@@ -36,7 +36,7 @@ fn save(list: &Path, all: &[PathBuf]) -> io::Result<()> {
     if let Some(dir) = list.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(list, serde_json::to_vec_pretty(all)?)
+    crate::disk::write(list, &serde_json::to_vec_pretty(all)?)
 }
 
 #[cfg(test)]

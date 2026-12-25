@@ -32,13 +32,16 @@ impl Engine {
             }
             _ => "it is damaged or is not a PDF".into(),
         })?;
-        let sizes = pdf
+        let sizes: Vec<_> = pdf
             .pages()
             .page_sizes()
             .map_err(|_| "its pages could not be read".to_string())?
             .iter()
-            .map(|s| (s.width().value, s.height().value))
+            .map(|s| (side(s.width().value), side(s.height().value)))
             .collect();
+        if sizes.is_empty() {
+            return Err("it has no pages".into());
+        }
         self.docs.insert(doc, pdf);
         Ok(sizes)
     }
@@ -86,6 +89,15 @@ impl Engine {
             })
             .collect();
         Some(PageText { chars })
+    }
+}
+
+/// A page size that can be worked with, whatever a damaged file says.
+fn side(points: f32) -> f32 {
+    if points.is_finite() {
+        points.clamp(1.0, 20_000.0)
+    } else {
+        600.0
     }
 }
 

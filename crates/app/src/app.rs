@@ -1,5 +1,5 @@
 use crate::{
-    autosave::Autosave,
+    autosave::{Autosave, NotSaved},
     doc_view::{DocState, Status},
     documents::View,
     formatting::{self, Change},
@@ -82,6 +82,11 @@ pub enum Next {
     Open(PathBuf),
     /// A safety copy from an earlier run.
     Recover(PathBuf),
+    /// An earlier version of a project.
+    Version {
+        version: PathBuf,
+        project: PathBuf,
+    },
 }
 
 pub struct App {
@@ -89,6 +94,16 @@ pub struct App {
     pub history: History,
     pub dirty: bool,
     pub path: Option<PathBuf>,
+    /// The fingerprint of the file at `path` when it was last read or written.
+    pub print: Option<u64>,
+    /// Whether an earlier version has been kept since the project was opened.
+    pub kept_version: bool,
+    /// The file is not as this app left it, and the user must say what to do.
+    pub changed_elsewhere: bool,
+    pub versions: Option<crate::autosave::Versions>,
+    /// What to call a project that has no file yet.
+    pub title: Option<String>,
+    pub started: std::time::Instant,
     pub settings: Settings,
     pub show_preferences: bool,
     pub autosave: Autosave,
@@ -144,7 +159,9 @@ pub fn name_of(project: &Project) -> String {
 
 fn start_pdf(ctx: &egui::Context) -> PdfService {
     let ctx = ctx.clone();
-    PdfService::start(move || ctx.request_repaint())
+    let program = std::env::current_exe().unwrap_or_default();
+    let host = liquidnote_pdf::Host { program, args: vec![crate::PDF_HOST.into()] };
+    PdfService::start(host, move || ctx.request_repaint())
 }
 
 impl App {
@@ -164,6 +181,12 @@ impl App {
             history: History::default(),
             dirty: false,
             path: None,
+            print: None,
+            kept_version: false,
+            changed_elsewhere: false,
+            versions: None,
+            title: None,
+            started: std::time::Instant::now(),
             settings,
             show_preferences: false,
             autosave: Autosave::default(),
@@ -196,7 +219,7 @@ impl App {
         };
         app.open_files(ctx, files);
         app.dirty = false;
-        app.find_unsaved_work();
+        app.find_unsaved_work(ctx);
         app
     }
 
@@ -306,6 +329,10 @@ impl App {
         self.active = None;
         self.project = project;
         self.path = path;
+        self.print = None;
+        self.kept_version = false;
+        self.changed_elsewhere = false;
+        self.title = None;
         self.history = History::default();
         self.dirty = false;
         self.selection = None;
@@ -347,25 +374,32 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Next::Recover(path) => self.recover(ctx, path),
+            Next::Version { version, project } => self.open_version(ctx, &version, &project),
             Next::New => self.replace_project(ctx, Project::default(), None),
-            Next::Open(path) => match store::load(&path) {
-                Ok(p) => {
+            Next::Open(path) => match store::open(&path) {
+                Ok((p, print)) => {
                     let path = std::path::absolute(&path).unwrap_or(path);
                     remember(&path);
                     self.replace_project(ctx, p, Some(path));
+                    self.print = Some(print);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    let path = std::path::absolute(&path).unwrap_or(path);
+                    self.show_versions(&path, Some(e.to_string()));
                 }
                 Err(e) => self.say(ctx, format!("{} could not be opened: {e}", path.display())),
             },
         }
     }
 
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         let from_path = self.path.as_deref().and_then(Path::file_stem);
-        from_path.map_or_else(|| name_of(&self.project), |s| s.to_string_lossy().into_owned())
+        let from_path = from_path.map(|s| s.to_string_lossy().into_owned());
+        from_path.or(self.title.clone()).unwrap_or_else(|| name_of(&self.project))
     }
 
     /// Returns whether the project is now safely on disk.
-    fn save(&mut self, ctx: &egui::Context, choose: bool) -> bool {
+    pub fn save(&mut self, ctx: &egui::Context, choose: bool) -> bool {
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         let path = match &self.path {
             Some(p) if !choose => p.clone(),
@@ -374,7 +408,7 @@ impl App {
                 None => return false,
             },
         };
-        match store::save(&self.project, &path) {
+        match self.write_file(&path) {
             Ok(()) => {
                 self.say(ctx, format!("Saved to {}", path.display()));
                 remember(&path);
@@ -383,7 +417,11 @@ impl App {
                 self.dirty = false;
                 true
             }
-            Err(e) => {
+            Err(NotSaved::ChangedElsewhere) => {
+                self.changed_elsewhere = true;
+                false
+            }
+            Err(NotSaved::Failed(e)) => {
                 self.say(ctx, format!("Not saved: {e}"));
                 false
             }
@@ -695,6 +733,10 @@ impl App {
                 self.format(change);
             }
         }
+        // For trying out what happens after a failure.
+        if std::env::var_os("LIQUIDNOTE_TEST_FAILURE").is_some() && shifted(Key::F12) {
+            panic!("a failure on purpose");
+        }
         self.paste_keys(ctx);
         // Editing can go on without the focus for a moment, as when the
         // formatting bar is clicked. The keys below must not act then.
@@ -787,6 +829,13 @@ impl App {
                 if item(ui, "Save project as...", format!("{COMMAND}+Shift+S")) {
                     self.save(&ctx, true);
                 }
+                ui.add_enabled_ui(self.path.is_some(), |ui| {
+                    if item(ui, "Earlier versions...", String::new()) {
+                        if let Some(path) = self.path.clone() {
+                            self.show_versions(&path, None);
+                        }
+                    }
+                });
                 ui.add_enabled_ui(self.has_project(), |ui| {
                     if item(ui, "Close project", format!("{COMMAND}+W")) {
                         self.close_project(&ctx);
@@ -963,6 +1012,19 @@ fn help_lines() -> Vec<(&'static str, String)> {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let whole = std::panic::AssertUnwindSafe(|| self.everything(ui));
+        if std::panic::catch_unwind(whole).is_err() {
+            self.start_afresh();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.finish_copies();
+    }
+}
+
+impl App {
+    fn everything(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         self.poll_pdf(ctx);
         self.pictures.begin_frame(ctx);
@@ -979,7 +1041,12 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.open_files(ctx, dropped);
         }
-        if self.asking.is_none() && !self.show_preferences && self.autosave.found.is_empty() {
+        let choosing = self.changed_elsewhere || self.versions.is_some();
+        if self.asking.is_none()
+            && !self.show_preferences
+            && !choosing
+            && self.autosave.found.is_empty()
+        {
             self.keys(ctx);
         }
 
@@ -1027,6 +1094,8 @@ impl eframe::App for App {
         self.dialogs(ctx);
         self.preferences(ctx);
         self.offer_unsaved_work(ctx);
+        self.choose_version(ctx);
+        self.settle_change(ctx);
         self.autosave(ctx);
         self.images.end_frame(&self.pdf);
 

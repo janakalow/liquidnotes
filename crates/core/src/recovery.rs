@@ -1,10 +1,13 @@
-//! Safety copies of projects that have no file of their own yet.
+//! Safety copies of unsaved work, for when the app or the computer stops.
 //!
 //! Each copy has a lock file held by the app that made it. The system lets go
 //! of the lock however the app ends, so a copy without a held lock was left
 //! behind.
 
-use crate::{store, Project};
+use crate::{
+    store::{self, Origin},
+    Project,
+};
 use std::{
     fs::{self, File},
     io,
@@ -37,8 +40,9 @@ impl Copy {
         Ok(Self { path, lock })
     }
 
-    pub fn write(&self, project: &Project) -> io::Result<()> {
-        store::save(project, &self.path)
+    /// `origin` is the project's own file, if it has one.
+    pub fn write(&self, project: &Project, origin: Option<Origin>) -> io::Result<()> {
+        store::save_from(project, &self.path, origin).map(|_| ())
     }
 
     /// The work is safe elsewhere, or not wanted.
@@ -75,7 +79,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("liquidnote-recovery-{}", std::process::id()));
         assert!(left_behind(&dir).is_empty());
         let copy = Copy::new(&dir).unwrap();
-        copy.write(&Project::default()).unwrap();
+        let origin = Origin { path: "/a/b.liquidnote".into(), print: Some(7) };
+        copy.write(&Project::default(), Some(origin.clone())).unwrap();
         let path = copy.path.clone();
         assert!(left_behind(&dir).is_empty(), "still in use");
         assert!(Copy::take(path.clone()).is_err());
@@ -83,7 +88,7 @@ mod tests {
         drop(copy);
         assert_eq!(left_behind(&dir), std::slice::from_ref(&path));
         let copy = Copy::take(path.clone()).unwrap();
-        assert_eq!(store::load(&path).unwrap(), Project::default());
+        assert_eq!(store::load_copy(&path).unwrap(), (Project::default(), Some(origin)));
         copy.discard();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(&dir).unwrap();

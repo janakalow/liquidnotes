@@ -1,11 +1,15 @@
 //! Needs PDFium: set PDFIUM_DIR to the folder holding the library.
 
 use liquidnote_core::{search, Id, PageText, Rect};
-use liquidnote_pdf::{Event, PdfService, RenderRequest};
+use liquidnote_pdf::{Event, Host, PdfService, RenderRequest};
 use std::{path::PathBuf, time::Duration};
 
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
+}
+
+fn start() -> PdfService {
+    PdfService::start(Host { program: env!("CARGO_BIN_EXE_pdf-host").into(), args: vec![] }, || {})
 }
 
 fn next(s: &PdfService) -> Event {
@@ -38,7 +42,7 @@ fn render(s: &PdfService, r: RenderRequest) -> liquidnote_pdf::Image {
 
 /// Text positions must land on the ink, whichever way the page is turned.
 fn text_matches_ink(name: &str) {
-    let s = PdfService::start(|| {});
+    let s = start();
     let (_, texts) = open(&s, 1, name);
     let hit = search::find(&texts[0], "marker").remove(0);
     let word = texts[0].rects(hit.start, hit.end).into_iter().reduce(|a, b| a.union(&b)).unwrap();
@@ -73,15 +77,41 @@ fn text_lines_up_on_a_cropped_page() {
 
 #[test]
 fn rotated_pages_report_their_shown_size() {
-    let s = PdfService::start(|| {});
+    let s = start();
     assert_eq!(open(&s, 1, "rotated.pdf").0[0], (792.0, 612.0));
 }
 
 #[test]
 fn bad_files_are_reported() {
-    let s = PdfService::start(|| {});
+    let s = start();
     for name in ["missing.pdf", "../service.rs"] {
         s.open(1, data(name));
         assert!(matches!(next(&s), Event::OpenFailed { .. }), "{name}");
     }
+}
+
+/// The helper used here crashes on purpose over documents 13, 14 and 15.
+#[test]
+fn crashes_in_pdfium_are_survived() {
+    let s = start();
+    open(&s, 1, "plain.pdf");
+    let request = RenderRequest { doc: 1, page: 0, crop: None, scale: 1.0 };
+    let before = render(&s, request).rgba;
+
+    s.open(13, data("plain.pdf"));
+    assert!(matches!(next(&s), Event::OpenFailed { doc: 13, .. }));
+    assert!(render(&s, request).rgba == before, "document 1 is still open");
+
+    open(&s, 14, "plain.pdf");
+    let bad = RenderRequest { doc: 14, ..request };
+    for scale in [1.0, 2.0] {
+        s.want(vec![RenderRequest { scale, ..bad }]);
+        assert!(matches!(next(&s), Event::RenderFailed { .. }));
+    }
+    assert!(render(&s, request).rgba == before);
+
+    // Its text cannot be read, but its pages can still be shown.
+    let (_, texts) = open(&s, 15, "plain.pdf");
+    assert!(texts[0].chars.is_empty());
+    assert!(render(&s, RenderRequest { doc: 15, ..request }).rgba == before);
 }

@@ -1,13 +1,14 @@
 use crate::geom::Rect;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TextChar {
     pub c: char,
     pub rect: Rect,
 }
 
 /// The characters of one page, in reading order.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PageText {
     pub chars: Vec<TextChar>,
 }

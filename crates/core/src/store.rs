@@ -1,6 +1,9 @@
-use crate::model::Project;
+use crate::{disk, model::Project};
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 pub const EXTENSION: &str = "liquidnote";
 const VERSION: u32 = 1;
@@ -8,14 +11,32 @@ const VERSION: u32 = 1;
 #[derive(Serialize, Deserialize)]
 struct File {
     version: u32,
+    /// Only in safety copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
     project: Project,
 }
 
-/// Save through a temporary file, so a crash cannot leave half a project.
-/// PDFs in the project's own folder are stored by file name, so the folder can
-/// be moved, or copied between Windows and Mac.
-pub fn save(project: &Project, path: &Path) -> io::Result<()> {
+/// The file that a safety copy belongs to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub path: PathBuf,
+    /// The fingerprint of that file when it was last read or written.
+    pub print: Option<u64>,
+}
+
+/// Save a project, and return the fingerprint of its file. PDFs in the
+/// project's own folder are stored by file name, so the folder can be moved,
+/// or copied between Windows and Mac.
+pub fn save(project: &Project, path: &Path) -> io::Result<u64> {
+    save_from(project, path, None)
+}
+
+/// Save a safety copy that remembers which file it belongs to.
+pub fn save_from(project: &Project, path: &Path, origin: Option<Origin>) -> io::Result<u64> {
     let mut project = project.clone();
+    // Anything unsound would make a file that cannot be opened again.
+    project.repair();
     if let Some(dir) = path.parent() {
         for d in &mut project.documents {
             if d.path.parent() == Some(dir) {
@@ -25,31 +46,65 @@ pub fn save(project: &Project, path: &Path) -> io::Result<()> {
             }
         }
     }
-    let json = serde_json::to_vec_pretty(&File { version: VERSION, project })?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, path)
+    let json = serde_json::to_vec_pretty(&File { version: VERSION, origin, project })?;
+    parse(&json)?;
+    disk::write(path, &json)?;
+    Ok(disk::fingerprint(&json))
 }
 
-pub fn load(path: &Path) -> io::Result<Project> {
-    // Absolute, so that saving can tell which PDFs are in the same folder.
-    let path = &std::path::absolute(path)?;
+fn read(bytes: &[u8]) -> io::Result<File> {
     let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
-    let file: File = serde_json::from_slice(&fs::read(path)?)
-        .map_err(|e| bad(format!("not a LiquidNote project ({e})")))?;
+    let mut file: File = serde_json::from_slice(bytes)
+        .map_err(|e| bad(format!("it is damaged or is not a LiquidNote project ({e})")))?;
     if file.version > VERSION {
-        return Err(bad("made by a newer version of LiquidNote".into()));
+        return Err(bad("it was made by a newer version of LiquidNote".into()));
     }
-    let mut project = file.project;
-    if let Some(dir) = path.parent() {
+    file.project.repair();
+    Ok(file)
+}
+
+/// The project in the contents of a file.
+pub fn parse(bytes: &[u8]) -> io::Result<Project> {
+    read(bytes).map(|f| f.project)
+}
+
+fn find_documents(project: &mut Project, file: &Path) -> io::Result<()> {
+    // Absolute, so that saving can tell which PDFs are in the same folder.
+    let file = std::path::absolute(file)?;
+    if let Some(dir) = file.parent() {
         for d in &mut project.documents {
             if d.path.is_relative() {
                 d.path = dir.join(&d.path);
             }
         }
     }
-    Ok(project)
+    Ok(())
+}
+
+/// Open a project, with the fingerprint of its file.
+pub fn open(path: &Path) -> io::Result<(Project, u64)> {
+    let bytes = fs::read(path)?;
+    let mut project = parse(&bytes)?;
+    find_documents(&mut project, path)?;
+    Ok((project, disk::fingerprint(&bytes)))
+}
+
+pub fn load(path: &Path) -> io::Result<Project> {
+    open(path).map(|p| p.0)
+}
+
+/// Open a copy of a project as if it were where the project is.
+pub fn load_as(copy: &Path, project: &Path) -> io::Result<Project> {
+    let mut p = parse(&fs::read(copy)?)?;
+    find_documents(&mut p, project)?;
+    Ok(p)
+}
+
+/// Open a safety copy, and learn which file it belongs to.
+pub fn load_copy(path: &Path) -> io::Result<(Project, Option<Origin>)> {
+    let mut f = read(&fs::read(path)?)?;
+    find_documents(&mut f.project, path)?;
+    Ok((f.project, f.origin))
 }
 
 #[cfg(test)]
@@ -110,5 +165,26 @@ mod tests {
             save(&p, &std::path::absolute(&file).unwrap()).unwrap();
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unsound_numbers_never_reach_the_file() {
+        let dir = std::env::temp_dir().join(format!("liquidnote-sound-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("P.liquidnote");
+        let mut p = Project::default();
+        let id = p.add_card(crate::CardKind::Note, f32::NAN, 2.0, f32::INFINITY);
+        p.card_mut(id).unwrap().note = "kept".into();
+        let print = save(&p, &file).unwrap();
+        let (back, same) = open(&file).unwrap();
+        assert_eq!(print, same);
+        assert_eq!(back.cards[0].note, "kept");
+        // Cut short, as by a power cut in an app that writes in place.
+        let whole = fs::read(&file).unwrap();
+        for n in [0, 1, whole.len() / 2, whole.len() - 1] {
+            assert!(parse(&whole[..n]).is_err());
+        }
+        assert!(parse(&vec![0; whole.len()]).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

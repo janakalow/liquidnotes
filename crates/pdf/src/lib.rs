@@ -1,17 +1,24 @@
-//! PDF loading, rendering and text, on a background thread.
+//! PDF loading, rendering and text, in the background.
 //!
 //! The rest of the app only sees the types in this file. PDFium itself is
-//! confined to `engine.rs`, so another engine could replace it.
+//! confined to `engine.rs`, so another engine could replace it, and runs in a
+//! separate process, started and watched by `remote.rs`.
 
 mod engine;
+mod remote;
+
+#[doc(hidden)]
+pub use remote::serve_with;
+pub use remote::{serve, Host};
 
 use liquidnote_core::{Id, PageText, Rect};
+use remote::{Remote, Switch};
 use std::{
     collections::VecDeque,
     path::PathBuf,
     sync::{
         mpsc::{channel, Receiver, Sender},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, MutexGuard,
     },
     thread::JoinHandle,
 };
@@ -77,16 +84,20 @@ pub struct PdfService {
     queue: Arc<(Mutex<Queue>, Condvar)>,
     events: Receiver<Event>,
     thread: Option<JoinHandle<()>>,
+    switch: Switch,
 }
 
 impl PdfService {
     /// `wake` is called after each event so the interface can repaint.
-    pub fn start(wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(host: Host, wake: impl Fn() + Send + 'static) -> Self {
         let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let (tx, events) = channel();
-        let worker_queue = queue.clone();
-        let thread = std::thread::spawn(move || worker(&worker_queue, &tx, &wake));
-        Self { queue, events, thread: Some(thread) }
+        let (worker_queue, switch) = (queue.clone(), Switch::default());
+        let off = switch.clone();
+        let thread = std::thread::spawn(move || {
+            worker(|| Remote::new(host, off), &worker_queue, &tx, &wake)
+        });
+        Self { queue, events, thread: Some(thread), switch }
     }
 
     pub fn open(&self, doc: Id, path: PathBuf) {
@@ -98,14 +109,14 @@ impl PdfService {
     }
 
     fn push(&self, c: Command) {
-        self.queue.0.lock().unwrap().commands.push_back(c);
+        lock(&self.queue.0).commands.push_back(c);
         self.queue.1.notify_one();
     }
 
     /// Replace the list of wanted images, most urgent first. Requests from an
     /// earlier call that have scrolled out of sight are simply forgotten.
     pub fn want(&self, mut renders: Vec<RenderRequest>) {
-        let mut q = self.queue.0.lock().unwrap();
+        let mut q = lock(&self.queue.0);
         renders.retain(|r| Some(*r) != q.drawing);
         if q.renders != renders {
             q.renders = renders;
@@ -124,9 +135,10 @@ impl PdfService {
 
 impl Drop for PdfService {
     fn drop(&mut self) {
-        // Also runs if the worker panicked while holding the lock.
-        self.queue.0.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+        lock(&self.queue.0).stop = true;
         self.queue.1.notify_one();
+        // Do not wait for a page that is still being drawn.
+        self.switch.turn_off();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -139,12 +151,22 @@ enum Job {
     Text(Id, usize),
 }
 
-fn worker(queue: &(Mutex<Queue>, Condvar), tx: &Sender<Event>, wake: &dyn Fn()) {
+/// Trouble in one thread must not spread to another through the lock.
+fn lock(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
+    queue.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn worker(
+    start: impl FnOnce() -> Result<Remote, String>,
+    queue: &(Mutex<Queue>, Condvar),
+    tx: &Sender<Event>,
+    wake: &dyn Fn(),
+) {
     let send = |e| {
         let _ = tx.send(e);
         wake();
     };
-    let mut engine = match engine::Engine::new() {
+    let mut engine = match start() {
         Ok(e) => e,
         Err(e) => return send(Event::EngineFailed(e)),
     };
@@ -152,7 +174,7 @@ fn worker(queue: &(Mutex<Queue>, Condvar), tx: &Sender<Event>, wake: &dyn Fn()) 
     let mut unread: VecDeque<(Id, usize)> = VecDeque::new();
     loop {
         let job = {
-            let mut q = queue.0.lock().unwrap();
+            let mut q = lock(&queue.0);
             q.drawing = None;
             loop {
                 if q.stop {
@@ -169,7 +191,7 @@ fn worker(queue: &(Mutex<Queue>, Condvar), tx: &Sender<Event>, wake: &dyn Fn()) 
                 if let Some((d, p)) = unread.pop_front() {
                     break Job::Text(d, p);
                 }
-                q = queue.1.wait(q).unwrap();
+                q = queue.1.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
         match job {

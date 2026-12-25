@@ -325,7 +325,7 @@ impl App {
             if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
                 let both = above.height() + below.height();
                 let least = LEAST_HEIGHT.min(both / 2.0);
-                let height = (p.y - DIVIDER / 2.0 - above.top()).clamp(least, both - least);
+                let height = (p.y - DIVIDER / 2.0 - above.top()).min(both - least).max(least);
                 let per_point = total / rects.iter().map(|r| r.height()).sum::<f32>();
                 self.views[i - 1].share = height * per_point;
                 self.views[i].share = (both - height) * per_point;

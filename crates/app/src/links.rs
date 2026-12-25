@@ -58,6 +58,20 @@ pub fn around(p: &PagePoint) -> Anchor {
     Anchor { doc: p.doc, parts: vec![PagePart { page: p.page, rects: vec![r] }] }
 }
 
+/// The nearest place inside `r`, or its middle if it has no inside. Unlike
+/// `Rect::clamp`, this accepts any rectangle.
+fn nearest_in(r: Rect, p: Pos2) -> Pos2 {
+    let c = r.center();
+    let side = |v: f32, lo: f32, hi: f32, middle: f32| {
+        if lo <= hi {
+            v.max(lo).min(hi)
+        } else {
+            middle
+        }
+    };
+    pos2(side(p.x, r.left(), r.right(), c.x), side(p.y, r.top(), r.bottom(), c.y))
+}
+
 /// Leaves the page to the right and reaches the card from the left.
 fn curve(page: Pos2, card: Pos2) -> [Pos2; 4] {
     let pull = vec2(((card.x - page.x).abs() * 0.5).clamp(30.0, 260.0), 0.0);
@@ -96,15 +110,19 @@ fn paint_marker(painter: &Painter, at: Pos2, radius: f32, way: Vec2, color: Colo
 impl App {
     fn shown(&self, l: &PageLink) -> Option<Shown> {
         let pane = self.workspace.pane();
+        // A project that was opened just now has not been drawn yet.
+        if !pane.is_positive() {
+            return None;
+        }
         let c = self.project.card(l.card)?;
         let rect = self.workspace.card_rect(pane, c);
         let spot = rect.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom();
         // The card may have become smaller since.
-        let spot = rect.shrink(DOT.min(rect.width() / 2.0).min(rect.height() / 2.0)).clamp(spot);
-        let card = pane.clamp(spot);
+        let spot = nearest_in(rect.shrink(DOT), spot);
+        let card = nearest_in(pane, spot);
 
         let (point, view) = self.docs.get(&l.point.doc)?.on_screen(&l.point)?;
-        let page = view.shrink(MARKER).clamp(point);
+        let page = nearest_in(view.shrink(MARKER), point);
         let off = point - page;
         let page_out = (!view.contains(point)).then(|| {
             if off.y.abs() >= off.x.abs() {
@@ -225,7 +243,7 @@ impl App {
             Fixed::Page(p) => {
                 let place = self.docs.get(&p.doc).and_then(|d| d.on_screen(p));
                 let Some((start, view)) = place else { return };
-                let start = view.clamp(start);
+                let start = nearest_in(view, start);
                 paint_curve(top, curve(start, at), 2.5, 0.8);
                 paint_marker(top, start, MARKER, vec2(-1.0, 0.0), theme::link());
                 top.circle_filled(at, DOT, theme::link());
@@ -255,17 +273,16 @@ impl App {
                 continue;
             }
             let whole = !s.card_out && s.page_out.is_none();
-            // Lines that only lead out of view stay quiet.
-            let strength = if on {
-                1.0
-            } else if whole {
-                0.8
-            } else {
-                0.35
+            // Lines that lead out of view are barely there, unless chosen.
+            let (strength, dot) = match (whole, on) {
+                (true, true) => (1.0, 1.0),
+                (true, false) => (0.8, 1.0),
+                (false, true) => (0.4, 0.8),
+                (false, false) => (0.1, 0.35),
             };
-            paint_curve(ui.painter(), s.curve(), if on { 3.5 } else { 2.5 }, strength);
+            paint_curve(ui.painter(), s.curve(), if on && whole { 3.5 } else { 2.5 }, strength);
 
-            let color = if on || whole { theme::link() } else { theme::wash(theme::link(), 0.6) };
+            let color = theme::wash(theme::link(), if whole { 1.0 } else { strength * 1.5 });
             let (radius, way) = match s.page_out {
                 None => (MARKER, vec2(-1.0, 0.0)),
                 Some(way) => (MARKER - 2.0, way),
@@ -293,7 +310,7 @@ impl App {
             }
             hover_end(marker, &hint);
 
-            ui.painter().circle_filled(s.card, DOT, color);
+            ui.painter().circle_filled(s.card, DOT, theme::wash(theme::link(), dot));
             if !s.card_out {
                 self.card_end(ui, l, s.card, &place, s.page_out.is_some());
             }
@@ -315,7 +332,7 @@ impl App {
         let pane = self.workspace.pane();
         let Some(c) = self.project.card(l.card) else { return };
         let r = self.workspace.card_rect(pane, c);
-        let at = r.clamp(r.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom());
+        let at = nearest_in(r, r.min + vec2(l.spot.0, l.spot.1) * self.workspace.zoom());
         if pane.contains(at) {
             ui.painter().circle_filled(at, DOT, theme::link());
             self.card_end(ui, l, at, place, true);
@@ -370,7 +387,7 @@ impl App {
             steps.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0.5)
         });
         let at = along(&curve, t) + vec2(10.0, 10.0);
-        let at = pos2(at.x, at.y.clamp(pane.top(), pane.bottom() - 90.0));
+        let at = pos2(at.x, at.y.min(pane.bottom() - 90.0).max(pane.top()));
         egui::Area::new(egui::Id::unique("link-bar"))
             .order(egui::Order::Middle)
             .fixed_pos(at)
@@ -413,4 +430,18 @@ fn end_sense() -> Sense {
 
 fn hover_end(r: egui::Response, hint: &str) {
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_place_is_found_in_any_rectangle() {
+        let r = Rect::from_min_max(pos2(0.0, 0.0), pos2(10.0, 4.0));
+        assert_eq!(nearest_in(r, pos2(20.0, 2.0)), pos2(10.0, 2.0));
+        // Turned inside out by shrinking, or not drawn yet.
+        assert_eq!(nearest_in(r.shrink(3.0), pos2(20.0, 9.0)), pos2(7.0, 2.0));
+        nearest_in(Rect::NOTHING, pos2(1.0, 1.0));
+    }
 }

@@ -178,6 +178,55 @@ impl Project {
         self.next_id
     }
 
+    /// Put right anything that the rest of the app could not work with. A
+    /// project that is sound is not changed.
+    pub fn repair(&mut self) {
+        let sound = |r: &Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
+        let docs: Vec<Id> = self.documents.iter().map(|d| d.id).collect();
+        let anchor = |a: &Anchor| {
+            docs.contains(&a.doc)
+                && !a.parts.is_empty()
+                && a.parts.iter().all(|p| !p.rects.is_empty() && p.rects.iter().all(sound))
+        };
+        self.highlights.retain(|h| anchor(&h.anchor));
+        for c in &mut self.cards {
+            for (v, usual) in
+                [(&mut c.x, 0.0), (&mut c.y, 0.0), (&mut c.w, 280.0), (&mut c.h, 60.0)]
+            {
+                if !v.is_finite() {
+                    *v = usual;
+                }
+            }
+            // The words are worth keeping even if where they came from is lost.
+            if c.source().is_some_and(|s| !anchor(s)) {
+                let quote = c.quote().unwrap_or("").to_string();
+                if !quote.is_empty() {
+                    let gap = if c.note.is_empty() { "" } else { "\n\n" };
+                    c.note = quote + gap + &c.note;
+                    c.note_format = Format::default();
+                    c.quote_format = Format::default();
+                }
+                c.kind = CardKind::Note;
+            }
+        }
+        let cards: Vec<Id> = self.cards.iter().map(|c| c.id).collect();
+        self.links.retain(|l| cards.contains(&l.from) && cards.contains(&l.to));
+        self.page_links.retain(|l| {
+            let p = &l.point;
+            let numbers = [l.spot.0, l.spot.1, p.x, p.y];
+            cards.contains(&l.card)
+                && docs.contains(&p.doc)
+                && numbers.iter().all(|v| v.is_finite())
+        });
+        self.folds.retain(|f| docs.contains(&f.doc) && f.start.is_finite() && f.end.is_finite());
+        let ids = docs.iter().chain(&cards).copied();
+        let ids = ids.chain(self.highlights.iter().map(|h| h.id));
+        let ids = ids.chain(self.links.iter().map(|l| l.id));
+        let ids = ids.chain(self.page_links.iter().map(|l| l.id));
+        let ids = ids.chain(self.cards.iter().filter_map(|c| c.group));
+        self.next_id = ids.fold(self.next_id, Id::max);
+    }
+
     /// Never hand out an id again that `other` has already used.
     pub(crate) fn keep_ids_of(&mut self, other: &Project) {
         self.next_id = self.next_id.max(other.next_id);
@@ -465,6 +514,32 @@ mod tests {
         assert_eq!(p.page_links.iter().map(|l| l.id).collect::<Vec<_>>(), [kept]);
         p.remove_document(d);
         assert!(p.page_links.is_empty() && p.card(b).is_some());
+    }
+
+    #[test]
+    fn repair_keeps_sound_projects_and_saves_words_from_unsound_ones() {
+        let mut p = Project::default();
+        let d = p.add_document("a.pdf".into());
+        let rects = vec![Rect::new(1.0, 2.0, 3.0, 4.0)];
+        let source = Anchor { doc: d, parts: vec![PagePart { page: 0, rects }] };
+        let q = p.add_card(CardKind::Quote { text: "Words".into(), source }, 0.0, 0.0, 200.0);
+        let n = note(&mut p, 900.0, 0.0);
+        p.link(q, n);
+        p.link_to_page(n, (1.0, 2.0), PagePoint { doc: d, page: 0, x: 1.0, y: 2.0 });
+        let sound = p.clone();
+        p.repair();
+        assert_eq!(p, sound);
+
+        if let CardKind::Quote { source, .. } = &mut p.card_mut(q).unwrap().kind {
+            source.parts.clear();
+        }
+        p.links.push(Link { id: 70, from: q, to: 99 });
+        p.page_links[0].point.doc = 98;
+        p.repair();
+        assert_eq!(p.card(q).unwrap().note, "Words");
+        assert!(p.card(q).unwrap().is_note());
+        assert!(p.links.len() == 1 && p.page_links.is_empty());
+        assert!(p.new_id() > q);
     }
 
     #[test]

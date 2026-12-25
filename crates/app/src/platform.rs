@@ -71,6 +71,16 @@ pub fn recovery_folder() -> Option<PathBuf> {
     settings_folder().map(|f| f.join("Unsaved"))
 }
 
+pub fn versions_folder() -> Option<PathBuf> {
+    settings_folder().map(|f| f.join("Versions"))
+}
+
+/// What went wrong inside the app, for finding and fixing it. It stays on
+/// this computer.
+pub fn problem_log() -> Option<PathBuf> {
+    settings_folder().map(|f| f.join("problems.txt"))
+}
+
 /// Pictures on the clipboard: copied image files, or one image.
 pub fn clipboard_pictures() -> Vec<Picture> {
     let Ok(mut clipboard) = arboard::Clipboard::new() else { return vec![] };

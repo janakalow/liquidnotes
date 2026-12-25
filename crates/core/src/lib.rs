@@ -1,6 +1,7 @@
 //! LiquidNote's project model. Nothing here knows about screens, PDF engines
 //! or operating systems, so it is shared unchanged by every platform.
 
+pub mod disk;
 pub mod export;
 pub mod fold;
 pub mod format;
@@ -14,6 +15,7 @@ pub mod settings;
 pub mod store;
 pub mod text;
 pub mod undo;
+pub mod versions;
 
 pub use fold::{FoldLayout, Segment};
 pub use format::{Format, Style};

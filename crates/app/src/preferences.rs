@@ -108,10 +108,11 @@ impl App {
             });
             ui.add_space(8.0);
             let note = if new.autosave {
-                "A project without a file of its own gets a safety copy instead. LiquidNote \
-                 offers it back if it closes before you save."
+                "A project is only saved by itself once it has a file of its own. If LiquidNote \
+                 stops unexpectedly, it offers your unsaved work back."
             } else {
-                "Only what you save yourself is kept."
+                "Only you save your projects. If LiquidNote stops unexpectedly, it still offers your \
+                 unsaved work back."
             };
             ui.label(RichText::new(note).small().color(theme::muted()));
             ui.add_space(12.0);
