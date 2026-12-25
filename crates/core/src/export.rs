@@ -83,6 +83,10 @@ fn write_card(out: &mut String, p: &Project, c: &Card, folder: &str) {
             let _ = writeln!(out, "\nLinked to: {}", summary(p, t));
         }
     }
+    for l in p.page_links.iter().filter(|l| l.card == c.id) {
+        let title = p.document(l.point.doc).map_or("Unknown document", |d| &d.title);
+        let _ = writeln!(out, "\nLinked to: {title}, p. {}", l.point.page + 1);
+    }
 }
 
 /// A few words that identify a card.
@@ -117,9 +121,11 @@ mod tests {
         let n = p.add_card(CardKind::Note, 0.0, 0.0, 10.0);
         p.card_mut(n).unwrap().note = "Mine".into();
         p.link(n, q);
+        p.link_to_page(n, (0.0, 0.0), crate::PagePoint { doc, page: 1, x: 0.0, y: 0.0 });
         let md = markdown(&p, "T", "T pictures");
         assert!(md.contains("> Key fact\n>\n> — Paper, p. 5"));
         assert!(md.contains("Linked to: Key fact"));
+        assert!(md.contains("Linked to: Paper, p. 2"));
         assert!(pictures(&p).is_empty());
         assert!(md.find("Mine").unwrap() < md.find("> Key fact").unwrap());
     }

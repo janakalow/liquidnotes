@@ -133,6 +133,24 @@ pub struct Link {
     pub to: Id,
 }
 
+/// A line from a spot on a card to a point on a page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PageLink {
+    pub id: Id,
+    pub card: Id,
+    /// From the card's top left, at normal size.
+    pub spot: (f32, f32),
+    pub point: PagePoint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PagePoint {
+    pub doc: Id,
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// A stretch of a document folded away by hand, in document y.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fold {
@@ -149,6 +167,8 @@ pub struct Project {
     pub highlights: Vec<Highlight>,
     pub cards: Vec<Card>,
     pub links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_links: Vec<PageLink>,
     pub folds: Vec<Fold>,
 }
 
@@ -180,6 +200,7 @@ impl Project {
         self.documents.retain(|d| d.id != doc);
         self.highlights.retain(|h| h.anchor.doc != doc);
         self.folds.retain(|f| f.doc != doc);
+        self.page_links.retain(|l| l.point.doc != doc);
         let cards: Vec<Id> = self
             .cards
             .iter()
@@ -245,6 +266,7 @@ impl Project {
     pub fn remove_card(&mut self, id: Id) {
         self.cards.retain(|c| c.id != id);
         self.links.retain(|l| l.from != id && l.to != id);
+        self.page_links.retain(|l| l.card != id);
         self.dissolve_single_groups();
     }
 
@@ -274,6 +296,18 @@ impl Project {
         let id = self.new_id();
         self.links.push(Link { id, from: a, to: b });
         Some(id)
+    }
+
+    pub fn link_to_page(&mut self, card: Id, spot: (f32, f32), point: PagePoint) -> Id {
+        let id = self.new_id();
+        self.page_links.push(PageLink { id, card, spot, point });
+        id
+    }
+
+    /// Remove a link of either kind.
+    pub fn remove_link(&mut self, id: Id) {
+        self.links.retain(|l| l.id != id);
+        self.page_links.retain(|l| l.id != id);
     }
 
     /// Settle a card the user has just let go of. Near another card it snaps
@@ -415,6 +449,22 @@ mod tests {
         assert!(p.link(b, a).is_none() && p.link(a, a).is_none());
         p.remove_card(a);
         assert!(p.links.is_empty());
+    }
+
+    #[test]
+    fn page_links_go_with_their_card_or_document() {
+        let mut p = Project::default();
+        let d = p.add_document("a.pdf".into());
+        let (a, b) = (note(&mut p, 0.0, 0.0), note(&mut p, 900.0, 0.0));
+        let point = PagePoint { doc: d, page: 1, x: 5.0, y: 6.0 };
+        p.link_to_page(a, (1.0, 2.0), point);
+        let kept = p.link_to_page(b, (1.0, 2.0), point);
+        let gone = p.link_to_page(b, (3.0, 2.0), point);
+        p.remove_card(a);
+        p.remove_link(gone);
+        assert_eq!(p.page_links.iter().map(|l| l.id).collect::<Vec<_>>(), [kept]);
+        p.remove_document(d);
+        assert!(p.page_links.is_empty() && p.card(b).is_some());
     }
 
     #[test]

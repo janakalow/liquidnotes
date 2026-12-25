@@ -45,6 +45,8 @@ pub fn label() -> Color32 {
 pub const ON_PAGE: Color32 = Color32::from_rgb(0, 110, 120);
 /// The bar on cards that come from a document.
 pub const SOURCE: Color32 = Color32::from_rgb(38, 201, 64);
+/// Links, which run over the interface and over pages.
+pub const LINK: Color32 = Color32::from_rgb(76, 122, 178);
 /// Search results.
 pub const FOUND: Color32 = Color32::from_rgb(255, 140, 0);
 

@@ -33,6 +33,8 @@ pub fn save(project: &Project, path: &Path) -> io::Result<()> {
 }
 
 pub fn load(path: &Path) -> io::Result<Project> {
+    // Absolute, so that saving can tell which PDFs are in the same folder.
+    let path = &std::path::absolute(path)?;
     let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
     let file: File = serde_json::from_slice(&fs::read(path)?)
         .map_err(|e| bad(format!("not a LiquidNote project ({e})")))?;
@@ -91,5 +93,22 @@ mod tests {
         let moved = load(&b.join("x.liquidnote")).unwrap();
         assert_eq!(moved.documents[0].path, b.join("paper.pdf"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_project_opened_by_a_relative_path_keeps_its_documents() {
+        let dir = Path::new("target/relative-project-test");
+        fs::create_dir_all(dir).unwrap();
+        let file = dir.join("P.liquidnote");
+        let mut p = Project::default();
+        let whole = std::path::absolute(dir.join("a.pdf")).unwrap();
+        p.add_document(whole.clone());
+        save(&p, &std::path::absolute(&file).unwrap()).unwrap();
+        for _ in 0..2 {
+            let p = load(&file).unwrap();
+            assert_eq!(p.documents[0].path, whole);
+            save(&p, &std::path::absolute(&file).unwrap()).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

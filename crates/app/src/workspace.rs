@@ -3,6 +3,7 @@
 use crate::{
     app::{App, Drag},
     formatting::{self, Part},
+    links::{is_near, NewLink},
     platform::COMMAND,
     theme,
 };
@@ -54,7 +55,7 @@ pub struct WorkspaceView {
     /// Where the workspace was last drawn on screen.
     pane: Rect,
     cards: Vec<Id>,
-    link: Option<Id>,
+    pub link: Option<Id>,
     pub editing: Option<Editing>,
     /// Where the formatting bar is on screen.
     pub bar: Rect,
@@ -87,7 +88,7 @@ struct Contents {
 }
 
 /// Where a card's contents start, from its left edge.
-fn inset(c: &Card) -> f32 {
+pub fn inset(c: &Card) -> f32 {
     if c.source().is_some() {
         BAR + 10.0
     } else {
@@ -170,8 +171,14 @@ fn small() -> Format {
 }
 
 impl WorkspaceView {
+    pub fn pane(&self) -> Rect {
+        self.pane
+    }
     fn to_screen(&self, pane: Rect, x: f32, y: f32) -> Pos2 {
         pane.min + (vec2(x, y) - self.origin) * self.zoom
+    }
+    pub fn zoom(&self) -> f32 {
+        self.zoom
     }
     fn to_world(&self, pane: Rect, p: Pos2) -> Vec2 {
         (p - pane.min) / self.zoom + self.origin
@@ -241,6 +248,11 @@ impl WorkspaceView {
 
     /// Bring a card into view and select it.
     pub fn reveal(&mut self, p: &Project, id: Id) {
+        self.bring_into_view(p, id);
+        self.select(id);
+    }
+
+    pub fn bring_into_view(&mut self, p: &Project, id: Id) {
         let Some(c) = p.card(id) else { return };
         let shown = self.size / self.zoom;
         let r = c.rect();
@@ -248,7 +260,6 @@ impl WorkspaceView {
         if r.x0 < o.x || r.y0 < o.y || r.x1 > o.x + shown.x || r.y1 > o.y + shown.y {
             self.origin = vec2(r.x0 + r.x1, r.y0 + r.y1) / 2.0 - shown / 2.0;
         }
-        self.select(id);
     }
 
     fn fit(&mut self, p: &Project) {
@@ -326,7 +337,7 @@ impl App {
         self.paint_workspace(&ctx, &painter, pane);
         self.edit_note(ui, pane);
         self.format_bar(&ctx, pane);
-        self.paint_drag(&ctx, pane);
+        self.paint_drag(&ctx);
         self.workspace_buttons(ui, pane);
 
         if self.project.cards.is_empty() {
@@ -341,7 +352,8 @@ impl App {
     }
 
     fn workspace_wheel(&mut self, ctx: &egui::Context, pane: Rect, r: &egui::Response) {
-        let Some(at) = r.hover_pos() else { return };
+        // Also while a link is being drawn, to reach a card further on.
+        let Some(at) = ctx.pointer_hover_pos().filter(|_| r.contains_pointer()) else { return };
         let (zoom, scroll) = ctx.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
         let w = &mut self.workspace;
         if zoom != 1.0 {
@@ -366,7 +378,7 @@ impl App {
         out
     }
 
-    fn link_ends(&self, pane: Rect, a: Id, b: Id) -> Option<[Pos2; 4]> {
+    pub fn link_ends(&self, pane: Rect, a: Id, b: Id) -> Option<[Pos2; 4]> {
         let ra = self.workspace.card_rect(pane, self.project.card(a)?);
         let rb = self.workspace.card_rect(pane, self.project.card(b)?);
         Some(curve(ra, rb))
@@ -405,10 +417,12 @@ impl App {
             let c = self.project.card(*u).unwrap();
             self.workspace.card_rect(pane, c).max.distance(at) < 14.0
         });
-        let on_link = self.project.links.iter().find(|l| {
-            self.link_ends(pane, l.from, l.to).is_some_and(|c| middle_of(&c).distance(at) < 10.0)
-        });
-        let on_link = on_link.map(|l| l.id);
+        let on_link = self
+            .project
+            .links
+            .iter()
+            .find(|l| self.link_ends(pane, l.from, l.to).is_some_and(|c| is_near(&c, at)));
+        let on_link = on_link.map(|l| l.id).or_else(|| self.page_link_at(at));
         let on_halo = self.halos(pane).into_iter().rev().find(|h| h.1.contains(at)).map(|h| h.0);
 
         let on_bar = under.filter(|u| {
@@ -418,7 +432,7 @@ impl App {
         });
 
         if r.hovered() && self.drag.is_none() {
-            ctx.set_cursor_icon(if on_dot.is_some() {
+            ctx.set_cursor_icon(if on_dot.is_some() || self.link_tool {
                 CursorIcon::Crosshair
             } else if on_corner.is_some() {
                 CursorIcon::ResizeHorizontal
@@ -439,8 +453,11 @@ impl App {
             self.finish_note();
             self.selection = None;
             let before = Box::new(self.project.clone());
-            if let Some(from) = on_dot {
-                self.drag = Some(Drag::Link { from });
+            if self.link_tool {
+                let spot = under.and_then(|u| self.spot_on(u, at));
+                self.drag = under.map(|u| Drag::Link(NewLink::from_card(u, spot)));
+            } else if let Some(from) = on_dot {
+                self.drag = Some(Drag::Link(NewLink::from_card(from, None)));
             } else if let Some(id) = on_corner {
                 self.workspace.select(id);
                 self.drag = Some(Drag::Resize { id, before });
@@ -520,10 +537,9 @@ impl App {
                     self.commit(*before);
                 }
                 Some(Drag::Resize { before, .. }) => self.commit(*before),
-                Some(Drag::Link { from }) => {
-                    if let Some(to) = under {
-                        self.edit(|p| p.link(from, to));
-                    }
+                Some(Drag::Link(new)) => {
+                    let far = ctx.input(|i| i.pointer.press_origin()).is_none_or(|o| o != at);
+                    self.finish_link(ctx, new, at, under.filter(|_| pane.contains(at)), far);
                 }
                 Some(Drag::Excerpt) if pane.contains(at) => {
                     let w = self.workspace.to_world(pane, at);
@@ -536,10 +552,10 @@ impl App {
         if let Some(id) = on_bar {
             r.clone().on_hover_text_at_pointer("Go to the source");
             let source = self.project.card(id).and_then(|c| c.source()).cloned();
-            if let (true, false, Some(s)) = (r.clicked(), shift, source) {
+            if let (true, false, Some(s)) = (r.clicked() && !self.link_tool, shift, source) {
                 self.jump_to(&s);
             }
-        } else if r.double_clicked() {
+        } else if r.double_clicked() && !self.link_tool {
             self.drag = None;
             match under {
                 Some(id) => {
@@ -578,15 +594,17 @@ impl App {
         for l in &self.project.links {
             let Some(points) = self.link_ends(pane, l.from, l.to) else { continue };
             let on = self.workspace.link == Some(l.id);
-            let line = Stroke::new(if on { 3.0 } else { 1.8 }, theme::accent());
+            let line = Stroke::new(if on { 3.5 } else { 2.2 }, theme::wash(theme::LINK, 0.7));
             let curve =
                 CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, line);
             painter.add(Shape::CubicBezier(curve));
-            painter.circle_filled(middle_of(&points), if on { 6.0 } else { 4.0 }, theme::accent());
+            for end in [points[0], points[3]] {
+                painter.circle_filled(end, 4.0, theme::LINK);
+            }
         }
 
         let hover = ctx.input(|i| i.pointer.hover_pos());
-        let linking = matches!(self.drag, Some(Drag::Link { .. }));
+        let linking = self.link_tool || matches!(self.drag, Some(Drag::Link(_)));
         let editing = self.workspace.editing.as_ref().map(|e| e.id);
         for c in &self.project.cards {
             let r = self.workspace.card_rect(pane, c);
@@ -771,18 +789,12 @@ impl App {
     }
 
     /// What is being carried or drawn across the workspace.
-    fn paint_drag(&mut self, ctx: &egui::Context, pane: Rect) {
+    fn paint_drag(&mut self, ctx: &egui::Context) {
         let Some(at) = ctx.input(|i| i.pointer.interact_pos()) else { return };
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag"));
         let top = ctx.layer_painter(layer);
         match &self.drag {
-            Some(Drag::Link { from }) => {
-                if let Some(c) = self.project.card(*from) {
-                    let start = link_dot(self.workspace.card_rect(pane, c));
-                    top.line_segment([start, at], Stroke::new(2.0, theme::accent()));
-                    top.circle_filled(at, 4.0, theme::accent());
-                }
-            }
+            Some(Drag::Link(new)) => self.paint_new_link(ctx, &top, new, at),
             Some(Drag::Excerpt) if ctx.input(|i| i.pointer.is_decidedly_dragging()) => {
                 ctx.set_cursor_icon(CursorIcon::Grabbing);
                 let Some((source, text)) = self.passage() else { return };
@@ -839,7 +851,7 @@ impl App {
     }
 
     fn workspace_buttons(&mut self, ui: &mut egui::Ui, pane: Rect) {
-        let at = Rect::from_min_size(pane.right_bottom() - vec2(300.0, 40.0), vec2(290.0, 30.0));
+        let at = Rect::from_min_size(pane.right_bottom() - vec2(360.0, 40.0), vec2(350.0, 30.0));
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(layout), |ui| {
             if ui.button("Fit all").on_hover_text("Show every card").clicked() {
@@ -851,6 +863,11 @@ impl App {
             }
             if ui.button("Paste").on_hover_text(paste_hint()).clicked() {
                 self.paste(ui.ctx());
+            }
+            let link = egui::Button::selectable(self.link_tool, "Link").frame_when_inactive(true);
+            let hint = "Draw a line from a card to a place in a PDF, or to another card (L)";
+            if ui.add(link).on_hover_text(hint).clicked() {
+                self.link_tool = !self.link_tool;
             }
             if ui.button("Note").on_hover_text("N").clicked() {
                 self.new_note(ui.ctx(), None);
@@ -890,7 +907,7 @@ fn paste_hint() -> String {
     format!("Add a copied picture ({COMMAND}+V)")
 }
 
-fn link_dot(r: Rect) -> Pos2 {
+pub fn link_dot(r: Rect) -> Pos2 {
     r.right_center()
 }
 
@@ -915,7 +932,7 @@ fn curve(a: Rect, b: Rect) -> [Pos2; 4] {
     [start, start + way * pull, end - way * pull, end]
 }
 
-fn middle_of(c: &[Pos2; 4]) -> Pos2 {
+pub fn middle_of(c: &[Pos2; 4]) -> Pos2 {
     let v = (c[0].to_vec2() + c[3].to_vec2()) / 8.0 + (c[1].to_vec2() + c[2].to_vec2()) * 0.375;
     v.to_pos2()
 }

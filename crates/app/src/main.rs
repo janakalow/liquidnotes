@@ -7,6 +7,7 @@ mod doc_view;
 mod documents;
 mod formatting;
 mod images;
+mod links;
 mod pictures;
 mod platform;
 mod preferences;

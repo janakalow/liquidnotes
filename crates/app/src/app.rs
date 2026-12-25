@@ -58,9 +58,7 @@ pub enum Drag {
         id: Id,
         before: Box<Project>,
     },
-    Link {
-        from: Id,
-    },
+    Link(crate::links::NewLink),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +101,8 @@ pub struct App {
     pub active: Option<Id>,
     /// Always draw boxes, even when a drag starts on words.
     pub box_tool: bool,
+    /// The next drag from a card or a page draws a link.
+    pub link_tool: bool,
     pub images: Images,
     pub pictures: Pictures,
     pub paste_keys: PasteKeys,
@@ -172,6 +172,7 @@ impl App {
             views: Vec::new(),
             active: None,
             box_tool: false,
+            link_tool: false,
             images: Images::default(),
             pictures: Pictures::default(),
             paste_keys: PasteKeys::default(),
@@ -308,6 +309,7 @@ impl App {
         self.dirty = false;
         self.selection = None;
         self.drag = None;
+        self.link_tool = false;
         self.focus = Focus::Off;
         self.query.clear();
         self.hits.clear();
@@ -641,7 +643,7 @@ impl App {
             let (cards, link) = self.workspace.take_selected();
             self.edit(|p| {
                 cards.into_iter().for_each(|c| p.remove_card(c));
-                p.links.retain(|l| Some(l.id) != link);
+                link.into_iter().for_each(|l| p.remove_link(l));
             });
         }
     }
@@ -715,6 +717,9 @@ impl App {
         if plain(Key::B) {
             self.box_tool = !self.box_tool;
         }
+        if plain(Key::L) {
+            self.link_tool = !self.link_tool;
+        }
         if plain(Key::H) {
             self.highlight(self.color);
         }
@@ -731,6 +736,8 @@ impl App {
             self.selection = None;
             self.workspace.clear_selection();
             self.help = false;
+            self.link_tool = false;
+            self.drag = None;
         }
         self.document_keys(ctx);
     }
@@ -938,7 +945,10 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Go to the source", "Click the green bar on an excerpt, or double-click it"),
         line("Add your words to an excerpt", "Select it, then press Enter"),
         line("Format text", "Select a card for the whole text, or Edit it and select words"),
-        line("Link two cards", "Drag from the dot on a card's right edge to another card"),
+        line("Link a card to a page", "Press Link (L), then drag from the card to the page"),
+        line("Link two cards", "Press Link (L), then drag from one card to the other"),
+        line("Follow or move a link", "Click an end to go across; drag an end to move it"),
+        line("Remove a link", "Click its line, then Remove link"),
         line("Group cards", "Drop one beside another; drag it away to separate"),
         line("Move around", "Drag with the right mouse button, or use the wheel"),
         head("Everywhere"),
@@ -996,6 +1006,9 @@ impl eframe::App for App {
                 self.show_list(ctx, show);
             }
         }
+        for d in self.docs.values_mut() {
+            d.out_of_view();
+        }
         let half = ui.available_width() * 0.55;
         egui::Panel::left("document")
             .frame(egui::Frame::NONE)
@@ -1004,6 +1017,7 @@ impl eframe::App for App {
             .size_range(320.0..=(ui.available_width() - 280.0).max(321.0))
             .show(ui, |ui| self.document_pane(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.workspace_pane(ui));
+        self.page_links(ui);
 
         // A drag that ended outside both panes, or in a dialog, is over.
         if !ctx.input(|i| i.pointer.any_down()) {

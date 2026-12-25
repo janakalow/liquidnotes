@@ -2,6 +2,7 @@
 
 use crate::{
     app::{App, Drag, Focus, Selection},
+    links::NewLink,
     theme,
 };
 use eframe::egui::{
@@ -11,7 +12,7 @@ use eframe::egui::{
 use liquidnote_core::{
     fold::hide_all_but,
     model::{page_offsets, Fold},
-    Anchor, Color, FoldLayout, Id, PageText, Rect, TextPos,
+    Anchor, Color, FoldLayout, Id, PagePoint, PageText, Rect, TextPos,
 };
 use liquidnote_pdf::RenderRequest;
 
@@ -52,6 +53,8 @@ pub struct DocState {
     zoom: f32,
     jump: Option<Anchor>,
     flash: Option<(Anchor, f64)>,
+    /// Where the pages were last drawn, while the document is in view.
+    frame: Option<Frame>,
 }
 
 impl DocState {
@@ -60,6 +63,33 @@ impl DocState {
         self.texts = vec![None; sizes.len()];
         self.sizes = sizes;
         self.status = Status::Ready;
+    }
+
+    pub fn out_of_view(&mut self) {
+        self.frame = None;
+    }
+
+    /// Where a point on a page is on screen, which may be outside the pane
+    /// that is also returned. A folded point is at its fold.
+    pub fn on_screen(&self, p: &PagePoint) -> Option<(Pos2, egui::Rect)> {
+        let (f, size) = (self.frame.as_ref()?, self.sizes.get(p.page)?);
+        let y = f.view_to_screen(self.layout.to_view(self.offsets[p.page] + p.y));
+        Some((pos2(f.page_left(size.0) + p.x * f.zoom, y), f.rect))
+    }
+
+    pub fn is_folded(&self, p: &PagePoint) -> bool {
+        self.offsets.get(p.page).is_some_and(|o| self.layout.is_hidden(o + p.y))
+    }
+
+    /// The point on a page under a place on screen.
+    pub fn point_at(&self, doc: Id, at: Pos2) -> Option<PagePoint> {
+        let f = self.frame.as_ref().filter(|f| f.rect.contains(at))?;
+        if self.layout.is_hidden(self.layout.to_doc(f.screen_to_view(at.y))) {
+            return None;
+        }
+        let (page, x, y) = f.locate(self, at);
+        let (w, h) = self.sizes[page];
+        Some(PagePoint { doc, page, x: x.clamp(0.0, w), y: y.clamp(0.0, h) })
     }
 
     fn page_at(&self, doc_y: f32) -> usize {
@@ -187,8 +217,11 @@ impl App {
             Focus::Highlights => {
                 let highlights = self.project.highlights.iter().map(|h| &h.anchor);
                 let excerpts = self.project.cards.iter().filter_map(|c| c.source());
+                let points = self.project.page_links.iter().map(|l| crate::links::around(&l.point));
+                let points: Vec<_> = points.collect();
                 highlights
                     .chain(excerpts)
+                    .chain(&points)
                     .filter(|a| a.doc == id)
                     .flat_map(|a| d.spans(a))
                     .collect()
@@ -313,6 +346,7 @@ impl App {
         d.scroll_x = d.scroll_x.clamp(0.0, spare);
 
         let frame = Frame::new(rect, d);
+        d.frame = Some(frame);
         self.document_mouse(&ctx, id, frame, &response);
         let in_strip = |p: Pos2| p.x < rect.left() + STRIP;
         if response.hover_pos().is_some_and(in_strip) && self.focus == Focus::Off {
@@ -325,7 +359,8 @@ impl App {
     }
 
     fn wheel(&mut self, ctx: &egui::Context, id: Id, rect: egui::Rect, r: &egui::Response) {
-        let Some(at) = r.hover_pos() else { return };
+        // Also while a link is being drawn, to reach a point further on.
+        let Some(at) = ctx.pointer_hover_pos().filter(|_| r.contains_pointer()) else { return };
         let (zoom, scroll, alt) =
             ctx.input(|i| (i.zoom_delta(), i.smooth_scroll_delta(), i.modifiers.alt));
         if alt && self.focus != Focus::Off {
@@ -386,7 +421,9 @@ impl App {
                 && self.passage().is_some_and(|(a, _)| a.doc == id && a.contains(page, x, y));
 
         if r.hovered() && self.drag.is_none() {
-            ctx.set_cursor_icon(if bar.is_some() {
+            ctx.set_cursor_icon(if self.link_tool {
+                CursorIcon::Crosshair
+            } else if bar.is_some() {
                 CursorIcon::PointingHand
             } else if in_strip {
                 CursorIcon::ResizeVertical
@@ -405,6 +442,9 @@ impl App {
         }
         if mine && middle {
             self.drag = Some(Drag::PanDocument);
+        } else if mine && pressed && self.link_tool {
+            let point = self.docs[&id].point_at(id, at);
+            self.drag = point.map(|p| Drag::Link(NewLink::from_page(p)));
         } else if mine && pressed {
             self.workspace.clear_selection();
             if let Some(b) = bar {
@@ -430,6 +470,10 @@ impl App {
                 self.selection = None;
                 self.drag = caret.map(|from| Drag::SelectText { from });
             }
+        }
+
+        if down && matches!(self.drag, Some(Drag::Link(_))) && f.rect.contains(at) {
+            self.scroll_at_edge(ctx, id, f, at);
         }
 
         // Only the view where a drag began follows it.
@@ -492,7 +536,7 @@ impl App {
             self.drag = None;
         }
 
-        if r.double_clicked() && !in_strip {
+        if r.double_clicked() && !in_strip && !self.link_tool {
             if let Some(t) = self.docs[&id].texts[page].as_ref().filter(|_| on_text) {
                 let (a, b) = t.word_at(t.caret_at(x, y));
                 if a < b {
@@ -503,7 +547,7 @@ impl App {
                     });
                 }
             }
-        } else if r.clicked() && !in_strip && self.selection.is_none() {
+        } else if r.clicked() && !in_strip && self.selection.is_none() && !self.link_tool {
             let under = self.project.highlights.iter().rev();
             let mut under = under.filter(|h| h.anchor.doc == id && h.anchor.contains(page, x, y));
             if let Some(h) = under.next() {
