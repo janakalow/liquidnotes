@@ -1,5 +1,6 @@
 use crate::format::Format;
 use crate::geom::Rect;
+use crate::picture::Picture;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -78,6 +79,8 @@ pub enum CardKind {
     Quote { text: String, source: Anchor },
     /// A picture of an area of a page.
     Area { source: Anchor },
+    /// A picture the user added. It has no source in a document.
+    Picture(Picture),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,6 +107,10 @@ impl Card {
     pub fn rect(&self) -> Rect {
         Rect::new(self.x, self.y, self.x + self.w, self.y + self.h)
     }
+    /// Whether this holds only the user's own words.
+    pub fn is_note(&self) -> bool {
+        matches!(self.kind, CardKind::Note)
+    }
     /// The quoted text, if this is a quote.
     pub fn quote(&self) -> Option<&str> {
         match &self.kind {
@@ -113,7 +120,7 @@ impl Card {
     }
     pub fn source(&self) -> Option<&Anchor> {
         match &self.kind {
-            CardKind::Note => None,
+            CardKind::Note | CardKind::Picture(_) => None,
             CardKind::Quote { source, .. } | CardKind::Area { source } => Some(source),
         }
     }

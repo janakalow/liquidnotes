@@ -1,8 +1,23 @@
 use crate::model::{Card, CardKind, Project};
 use std::fmt::Write;
 
+/// The name a picture's file gets beside the exported text.
+fn picture_name(c: &Card, format: &str) -> String {
+    format!("picture-{}.{format}", c.id)
+}
+
+/// The files that the exported text refers to.
+pub fn pictures(p: &Project) -> Vec<(String, &[u8])> {
+    let files = p.cards.iter().filter_map(|c| match &c.kind {
+        CardKind::Picture(i) => Some((picture_name(c, &i.format), &*i.data)),
+        _ => None,
+    });
+    files.collect()
+}
+
 /// The workspace as Markdown: groups together, top to bottom, with sources.
-pub fn markdown(p: &Project, title: &str) -> String {
+/// `folder` is where the files of [`pictures`] will be, seen from the text.
+pub fn markdown(p: &Project, title: &str, folder: &str) -> String {
     let mut out = format!("# {title}\n");
     let mut blocks: Vec<Vec<&Card>> = Vec::new();
     for c in &p.cards {
@@ -22,7 +37,7 @@ pub fn markdown(p: &Project, title: &str) -> String {
             out.push_str("\n---\n");
         }
         for c in block {
-            write_card(&mut out, p, c);
+            write_card(&mut out, p, c, folder);
         }
     }
     if !p.highlights.is_empty() {
@@ -39,7 +54,7 @@ pub fn markdown(p: &Project, title: &str) -> String {
     out
 }
 
-fn write_card(out: &mut String, p: &Project, c: &Card) {
+fn write_card(out: &mut String, p: &Project, c: &Card, folder: &str) {
     out.push('\n');
     let cite = c.source().map(|s| {
         let title = p.document(s.doc).map_or("Unknown document", |d| &d.title);
@@ -52,10 +67,13 @@ fn write_card(out: &mut String, p: &Project, c: &Card) {
         (CardKind::Area { .. }, Some(cite)) => {
             let _ = writeln!(out, "[Figure from {cite}]");
         }
+        (CardKind::Picture(i), _) => {
+            let _ = writeln!(out, "![Picture](<{folder}/{}>)", picture_name(c, &i.format));
+        }
         _ => {}
     }
     if !c.note.trim().is_empty() {
-        if c.source().is_some() {
+        if !c.is_note() {
             out.push('\n');
         }
         let _ = writeln!(out, "{}", c.note_format.markdown(&c.note).trim());
@@ -75,6 +93,7 @@ pub fn summary(p: &Project, c: &Card) -> String {
             let title = p.document(source.doc).map_or("document", |d| &d.title);
             format!("figure from {title}, p. {}", source.first_page() + 1)
         }
+        CardKind::Picture(_) if c.note.trim().is_empty() => "picture".into(),
         _ => c.note.trim().replace('\n', " "),
     };
     if text.chars().count() > 60 {
@@ -98,9 +117,22 @@ mod tests {
         let n = p.add_card(CardKind::Note, 0.0, 0.0, 10.0);
         p.card_mut(n).unwrap().note = "Mine".into();
         p.link(n, q);
-        let md = markdown(&p, "T");
+        let md = markdown(&p, "T", "T pictures");
         assert!(md.contains("> Key fact\n>\n> — Paper, p. 5"));
         assert!(md.contains("Linked to: Key fact"));
+        assert!(pictures(&p).is_empty());
         assert!(md.find("Mine").unwrap() < md.find("> Key fact").unwrap());
+    }
+
+    #[test]
+    fn pictures_are_named_as_the_text_names_them() {
+        let mut p = Project::default();
+        let i = crate::Picture { width: 1, height: 1, format: "png".into(), data: vec![7].into() };
+        let id = p.add_card(CardKind::Picture(i), 0.0, 0.0, 10.0);
+        p.card_mut(id).unwrap().note = "A caption".into();
+        let md = markdown(&p, "T", "T pictures");
+        let files = pictures(&p);
+        assert_eq!(files[0].1, [7]);
+        assert!(md.contains(&format!("![Picture](<T pictures/{}>)\n\nA caption", files[0].0)));
     }
 }

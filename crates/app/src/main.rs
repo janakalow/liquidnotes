@@ -6,6 +6,7 @@ mod doc_view;
 mod documents;
 mod formatting;
 mod images;
+mod pictures;
 mod platform;
 mod theme;
 mod workspace;

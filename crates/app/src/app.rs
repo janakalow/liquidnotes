@@ -3,14 +3,15 @@ use crate::{
     documents::View,
     formatting::{self, Change},
     images::Images,
+    pictures::{self, PasteKeys, Pictures},
     platform::{self, ALT, COMMAND},
     theme,
     workspace::WorkspaceView,
 };
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use liquidnote_core::{
-    export, model::PagePart, search, store, Anchor, CardKind, Color, History, Id, Project, Rect,
-    TextPos,
+    export, model::PagePart, recent, search, store, Anchor, CardKind, Color, History, Id, Project,
+    Rect, TextPos,
 };
 use liquidnote_pdf::{Event, PdfService};
 use std::{
@@ -97,6 +98,11 @@ pub struct App {
     pub box_tool: bool,
     show_list: bool,
     pub images: Images,
+    pub pictures: Pictures,
+    pub paste_keys: PasteKeys,
+    /// Recent projects, and whether each is still there. Read when the menu
+    /// opens, because looking for files can be slow.
+    recent: Option<Vec<(PathBuf, bool)>>,
     pub selection: Option<Selection>,
     pub drag: Option<Drag>,
     /// The document the current drag began in.
@@ -114,6 +120,13 @@ pub struct App {
     quitting: bool,
     help: bool,
     shown_title: String,
+}
+
+/// Failing to remember a project must not get in the way of using it.
+fn remember(project: &Path) {
+    if let Some(list) = platform::recent_list() {
+        let _ = recent::add(&list, project);
+    }
 }
 
 fn start_pdf(ctx: &egui::Context) -> PdfService {
@@ -144,6 +157,9 @@ impl App {
             box_tool: false,
             show_list: true,
             images: Images::default(),
+            pictures: Pictures::default(),
+            paste_keys: PasteKeys::default(),
+            recent: None,
             selection: None,
             drag: None,
             drag_doc: None,
@@ -213,8 +229,13 @@ impl App {
             return self.ask_then(ctx, Next::Open(p.clone()));
         }
         let (pdfs, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| is(p, "pdf"));
+        let (images, other): (Vec<_>, Vec<_>) =
+            other.into_iter().partition(|p| pictures::is_picture(p));
+        if !images.is_empty() {
+            self.add_picture_files(ctx, &images);
+        }
         if !other.is_empty() {
-            self.say(ctx, "Only PDF files and LiquidNote projects can be opened for now.");
+            self.say(ctx, "Only PDFs, pictures and LiquidNote projects can be opened for now.");
         }
         if pdfs.is_empty() {
             return;
@@ -254,6 +275,7 @@ impl App {
         // A fresh PDF thread, so no late answer about the old project arrives.
         self.pdf = start_pdf(ctx);
         self.images = Images::default();
+        self.pictures = Pictures::default();
         self.docs.clear();
         self.views.clear();
         self.active = None;
@@ -288,7 +310,11 @@ impl App {
             }
             Next::New => self.replace_project(ctx, Project::default(), None),
             Next::Open(path) => match store::load(&path) {
-                Ok(p) => self.replace_project(ctx, p, Some(path)),
+                Ok(p) => {
+                    let path = std::path::absolute(&path).unwrap_or(path);
+                    remember(&path);
+                    self.replace_project(ctx, p, Some(path));
+                }
                 Err(e) => self.say(ctx, format!("{} could not be opened: {e}", path.display())),
             },
         }
@@ -314,6 +340,7 @@ impl App {
         match store::save(&self.project, &path) {
             Ok(()) => {
                 self.say(ctx, format!("Saved to {}", path.display()));
+                remember(&path);
                 self.path = Some(path);
                 self.dirty = false;
                 true
@@ -325,12 +352,70 @@ impl App {
         }
     }
 
+    fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let recent = self.recent.get_or_insert_with(|| {
+            let all = platform::recent_list().map(|l| recent::load(&l)).unwrap_or_default();
+            all.into_iter().map(|p| (p.is_file(), p)).map(|(there, p)| (p, there)).collect()
+        });
+        let current = self.path.clone();
+        let others: Vec<_> =
+            recent.iter().filter(|(p, _)| Some(p) != current.as_ref()).cloned().collect();
+        if others.is_empty() {
+            ui.add_enabled(false, egui::Button::new("No other recent projects"));
+            return;
+        }
+        let mut open = None;
+        for (path, there) in others {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
+            let note = if there { folder.to_string_lossy() } else { "not found".into() };
+            let name = RichText::new(name);
+            let name = if there { name } else { name.color(theme::MUTED) };
+            let b = ui.add(egui::Button::new(name).shortcut_text(note));
+            if b.on_hover_text(path.display().to_string()).clicked() {
+                open = Some(path);
+            }
+        }
+        ui.separator();
+        if ui.button("Clear this list").clicked() {
+            if let Some(list) = platform::recent_list() {
+                let _ = recent::clear(&list);
+            }
+        }
+        let Some(path) = open else { return };
+        let ctx = &ui.ctx().clone();
+        if path.is_file() {
+            self.ask_then(ctx, Next::Open(path));
+        } else {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let text = format!("“{name}” was moved, renamed or deleted, so it left this list.");
+            self.say(ctx, text);
+            if let Some(list) = platform::recent_list() {
+                let _ = recent::remove(&list, &path);
+            }
+        }
+    }
+
     fn export(&mut self, ctx: &egui::Context) {
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);
         let name = self.name();
         if let Some(p) = platform::save_as("Markdown", "md", &name) {
-            let text = export::markdown(&self.project, &name);
-            match std::fs::write(&p, text) {
+            // Pictures go in a folder beside the text.
+            let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+            let folder = format!("{stem} pictures");
+            let text = export::markdown(&self.project, &name, &folder);
+            let folder = p.with_file_name(folder);
+            let write = || {
+                let pictures = export::pictures(&self.project);
+                if !pictures.is_empty() {
+                    std::fs::create_dir_all(&folder)?;
+                }
+                for (name, data) in pictures {
+                    std::fs::write(folder.join(name), data)?;
+                }
+                std::fs::write(&p, text)
+            };
+            match write() {
                 Ok(()) => self.say(ctx, format!("Exported to {}", p.display())),
                 Err(e) => self.say(ctx, format!("Not exported: {e}")),
             }
@@ -559,6 +644,7 @@ impl App {
                 self.format(change);
             }
         }
+        self.paste_keys(ctx);
         // Editing can go on without the focus for a moment, as when the
         // formatting bar is clicked. The keys below must not act then.
         if ctx.text_edit_focused() || self.workspace.editing.is_some() {
@@ -622,7 +708,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            ui.menu_button("File", |ui| {
+            let file = ui.menu_button("File", |ui| {
                 let item = |ui: &mut egui::Ui, text: &str, keys: String| {
                     ui.add(egui::Button::new(text).shortcut_text(keys)).clicked()
                 };
@@ -638,6 +724,7 @@ impl App {
                         self.ask_then(&ctx, Next::Open(p));
                     }
                 }
+                ui.menu_button("Open recent", |ui| self.recent_menu(ui));
                 if item(ui, "Save project", format!("{COMMAND}+S")) {
                     self.save(&ctx, false);
                 }
@@ -649,6 +736,9 @@ impl App {
                     self.export(&ctx);
                 }
             });
+            if file.inner.is_none() {
+                self.recent = None;
+            }
             let undo = ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo"));
             if undo.on_hover_text(format!("{COMMAND}+Z")).clicked() {
                 self.step_history(true);
@@ -781,7 +871,11 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Read several together", "Drag a document from the list onto the pages"),
         head("In the workspace"),
         line("Write a note", "Double-click an empty spot, or press N"),
-        line("Go to the source", "Double-click an excerpt"),
+        (
+            "Add a picture",
+            format!("Copy it, then press {COMMAND}+V or Paste; or drop its file here"),
+        ),
+        line("Go to the source", "Click the green bar on an excerpt, or double-click it"),
         line("Add your words to an excerpt", "Select it, then press Enter"),
         line("Format text", "Select a card for the whole text, or Edit it and select words"),
         line("Link two cards", "Drag from the dot on a card's right edge to another card"),
@@ -797,6 +891,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         self.poll_pdf(ctx);
+        self.pictures.begin_frame(ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.workspace.finish_editing(&mut self.project, &mut self.history, &mut self.dirty);

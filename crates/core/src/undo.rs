@@ -3,7 +3,7 @@ use crate::model::Project;
 const LIMIT: usize = 200;
 
 /// Undo by keeping earlier copies of the project. Projects hold text and
-/// coordinates, not page images, so the copies are small.
+/// coordinates, and copies share their pictures, so the copies are small.
 #[derive(Default)]
 pub struct History {
     undo: Vec<Project>,

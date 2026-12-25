@@ -10,6 +10,8 @@ pub const GRID: Color32 = Color32::from_rgb(214, 218, 219);
 pub const EDGE: Color32 = Color32::from_rgb(200, 206, 210);
 pub const FOLD: Color32 = Color32::from_rgb(203, 212, 217);
 pub const GROUP: Color32 = Color32::from_rgb(222, 232, 233);
+/// The bar on cards that come from a document.
+pub const SOURCE: Color32 = Color32::from_rgb(38, 201, 64);
 /// Search results.
 pub const FOUND: Color32 = Color32::from_rgb(255, 140, 0);
 

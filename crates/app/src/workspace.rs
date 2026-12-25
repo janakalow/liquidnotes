@@ -3,6 +3,7 @@
 use crate::{
     app::{App, Drag},
     formatting::{self, Part},
+    platform::COMMAND,
     theme,
 };
 use eframe::egui::{
@@ -15,6 +16,10 @@ use std::{ops::Range, sync::Arc};
 
 pub const CARD_WIDTH: f32 = 280.0;
 const PAD: f32 = 12.0;
+/// The green bar on a card that comes from a document.
+const BAR: f32 = 18.0;
+/// Room for the mark that says which document.
+const MARK: f32 = 12.0;
 const SMALL: f32 = 11.5;
 /// More characters than a source line ever has.
 const LABEL: usize = 80;
@@ -39,6 +44,8 @@ pub struct WorkspaceView {
     origin: Vec2,
     zoom: f32,
     size: Vec2,
+    /// Where the workspace was last drawn on screen.
+    pane: Rect,
     cards: Vec<Id>,
     link: Option<Id>,
     pub editing: Option<Editing>,
@@ -53,6 +60,7 @@ impl Default for WorkspaceView {
             origin: vec2(-24.0, -24.0),
             zoom: 1.0,
             size,
+            pane: Rect::NOTHING,
             cards: vec![],
             link: None,
             editing: None,
@@ -71,8 +79,18 @@ struct Contents {
     height: f32,
 }
 
+/// Where a card's contents start, from its left edge.
+fn inset(c: &Card) -> f32 {
+    if c.source().is_some() {
+        BAR + 10.0
+    } else {
+        PAD
+    }
+}
+
 fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
-    let width = c.w - 2.0 * PAD;
+    let left = inset(c);
+    let width = c.w - left - PAD;
     let lay = |text: &str, format: &Format, color| {
         ctx.fonts_mut(|f| f.layout_job(formatting::job(text, format, 1.0, color, width)))
     };
@@ -96,8 +114,13 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
         CardKind::Area { source } => {
             let b = source.parts[0].bounds();
             let h = width * b.height() / b.width().max(1.0);
-            out.picture = Some(Rect::from_min_size(pos2(PAD, y), vec2(width, h)));
+            out.picture = Some(Rect::from_min_size(pos2(left, y), vec2(width, h)));
             y += h + 5.0;
+        }
+        CardKind::Picture(i) => {
+            let h = width * i.height as f32 / i.width.max(1) as f32;
+            out.picture = Some(Rect::from_min_size(pos2(left, y), vec2(width, h)));
+            y += h;
         }
     }
     if let Some(s) = c.source() {
@@ -108,12 +131,12 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
         let h = g.size().y;
         out.source = Some((y, g));
         y += h;
-        if !c.note.is_empty() {
-            y += 10.0;
-        }
+    }
+    if !c.is_note() && !c.note.is_empty() {
+        y += 10.0;
     }
     out.note_top = y;
-    if !c.note.is_empty() || c.source().is_none() {
+    if !c.note.is_empty() || c.is_note() {
         let (text, color) = if c.note.is_empty() {
             ("Empty note", theme::MUTED)
         } else {
@@ -192,6 +215,23 @@ impl WorkspaceView {
         }
     }
 
+    /// Centre a card on a point on screen if there is room there, or else put
+    /// it in the first gap.
+    pub fn place(&self, p: &mut Project, id: Id, at: Option<Pos2>) {
+        let at = at.filter(|at| self.pane.contains(*at));
+        if let (Some(at), Some(c)) = (at, p.card(id)) {
+            let v = self.to_world(self.pane, at) - vec2(c.w, c.h) / 2.0;
+            let r = liquidnote_core::Rect::new(v.x, v.y, v.x + c.w, v.y + c.h);
+            if !p.cards.iter().any(|o| o.id != id && o.rect().overlaps(&r)) {
+                if let Some(c) = p.card_mut(id) {
+                    (c.x, c.y) = (v.x, v.y);
+                }
+                return;
+            }
+        }
+        self.place_in_gap(p, id);
+    }
+
     /// Bring a card into view and select it.
     pub fn reveal(&mut self, p: &Project, id: Id) {
         let Some(c) = p.card(id) else { return };
@@ -232,9 +272,7 @@ impl WorkspaceView {
     /// Record typing as one undo step. An empty new note is thrown away.
     pub fn finish_editing(&mut self, p: &mut Project, history: &mut History, dirty: &mut bool) {
         let Some(e) = self.editing.take() else { return };
-        let empty = p
-            .card(e.id)
-            .is_some_and(|c| matches!(c.kind, CardKind::Note) && c.note.trim().is_empty());
+        let empty = p.card(e.id).is_some_and(|c| c.is_note() && c.note.trim().is_empty());
         if empty {
             p.remove_card(e.id);
             self.cards.retain(|c| *c != e.id);
@@ -250,7 +288,7 @@ impl WorkspaceView {
 }
 
 impl App {
-    fn finish_note(&mut self) {
+    pub fn finish_note(&mut self) {
         let mut dirty = false;
         self.workspace.finish_editing(&mut self.project, &mut self.history, &mut dirty);
         if dirty {
@@ -263,6 +301,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(pane);
         self.workspace.size = pane.size();
+        self.workspace.pane = pane;
         painter.rect_filled(pane, 0.0, theme::CANVAS);
 
         // Keep heights right as text, widths and notes change.
@@ -364,12 +403,18 @@ impl App {
         let on_link = on_link.map(|l| l.id);
         let on_halo = self.halos(pane).into_iter().rev().find(|h| h.1.contains(at)).map(|h| h.0);
 
+        let on_bar = under.filter(|u| {
+            let c = self.project.card(*u).unwrap();
+            let bar = source_bar(self.workspace.card_rect(pane, c), zoom);
+            c.source().is_some() && bar.contains(at)
+        });
+
         if r.hovered() && self.drag.is_none() {
             ctx.set_cursor_icon(if on_dot.is_some() {
                 CursorIcon::Crosshair
             } else if on_corner.is_some() {
                 CursorIcon::ResizeHorizontal
-            } else if on_link.is_some() && under.is_none() {
+            } else if on_bar.is_some() || (on_link.is_some() && under.is_none()) {
                 CursorIcon::PointingHand
             } else if under.is_some() || on_halo.is_some() {
                 CursorIcon::Grab
@@ -478,7 +523,13 @@ impl App {
             }
         }
 
-        if r.double_clicked() {
+        if let Some(id) = on_bar {
+            r.clone().on_hover_text_at_pointer("Go to the source");
+            let source = self.project.card(id).and_then(|c| c.source()).cloned();
+            if let (true, false, Some(s)) = (r.clicked(), shift, source) {
+                self.jump_to(&s);
+            }
+        } else if r.double_clicked() {
             self.drag = None;
             match under {
                 Some(id) => {
@@ -536,10 +587,8 @@ impl App {
             let over = hover.is_some_and(|p| r.expand(9.0).contains(p));
             painter.rect_filled(r.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(18));
             painter.rect_filled(r, 4.0, Color32::WHITE);
-            if let Some(source) = c.source() {
-                let index = self.project.documents.iter().position(|d| d.id == source.doc);
-                let strip = r.with_max_x(r.left() + 4.0 * zoom);
-                painter.rect_filled(strip, 2.0, theme::document(index.unwrap_or(0)));
+            if c.source().is_some() {
+                paint_source_bar(painter, source_bar(r, zoom), zoom);
             }
             let edge = if on || (linking && over) {
                 Stroke::new(2.0, theme::ACCENT)
@@ -549,9 +598,23 @@ impl App {
             painter.rect_stroke(r, 4.0, edge, StrokeKind::Middle);
 
             let parts = contents(ctx, &self.project, c);
-            let at = |y: f32| r.min + vec2(PAD, y) * zoom;
+            let left = inset(c);
+            let at = |y: f32| r.min + vec2(left, y) * zoom;
             if let (Some((y, g)), true) = (&parts.quote, editing != Some(c.id)) {
                 formatting::paint(painter, at(*y), g, &c.quote_format, zoom, theme::INK);
+            }
+            if let (Some(p), CardKind::Picture(picture)) = (parts.picture, &c.kind) {
+                let to = Rect::from_min_size(r.min + p.min.to_vec2() * zoom, p.size() * zoom);
+                let needed = to.width() * ctx.pixels_per_point();
+                match self.pictures.get(ctx, c.id, picture, needed) {
+                    Some(t) => {
+                        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                        painter.image(t, to, uv, Color32::WHITE);
+                    }
+                    None => {
+                        painter.rect_filled(to, 0.0, theme::DESK);
+                    }
+                }
             }
             if let (Some(p), Some(s)) = (parts.picture, c.source()) {
                 let to = Rect::from_min_size(r.min + p.min.to_vec2() * zoom, p.size() * zoom);
@@ -575,13 +638,18 @@ impl App {
                     }
                 }
             }
-            if let Some((y, g)) = &parts.source {
-                formatting::paint(painter, at(*y), g, &small(), zoom, theme::MUTED);
+            if let (Some((y, g)), Some(source)) = (&parts.source, c.source()) {
+                let index = self.project.documents.iter().position(|d| d.id == source.doc);
+                let start = at(*y);
+                let middle = start + vec2(3.5, g.size().y / 2.0) * zoom;
+                painter.circle_filled(middle, 3.5 * zoom, theme::document(index.unwrap_or(0)));
+                let text = start + vec2(MARK * zoom, 0.0);
+                formatting::paint(painter, text, g, &small(), zoom, theme::MUTED);
             }
             if let (Some((y, g)), true) = (&parts.note, editing != Some(c.id)) {
-                if c.source().is_some() {
+                if !c.is_note() {
                     let line = r.min.y + (y - 5.0) * zoom;
-                    let across = r.x_range().shrink(PAD * zoom);
+                    let across = egui::Rangef::new(r.left() + left * zoom, r.right() - PAD * zoom);
                     painter.hline(across, line, Stroke::new(1.0, theme::EDGE));
                 }
                 let color = if c.note.is_empty() { theme::MUTED } else { theme::INK };
@@ -607,11 +675,11 @@ impl App {
         };
         let zoom = self.workspace.zoom;
         let parts = contents(ui.ctx(), &self.project, &c);
-        let gap = if c.source().is_some() && c.note.is_empty() { 10.0 } else { 0.0 };
+        let gap = if !c.is_note() && c.note.is_empty() { 10.0 } else { 0.0 };
         let top = parts.note_top + gap;
-        let width = (c.w - 2.0 * PAD) * zoom;
+        let width = (c.w - inset(&c) - PAD) * zoom;
         let mut place = |y: f32| {
-            let at = self.workspace.to_screen(pane, c.x + PAD, c.y + y);
+            let at = self.workspace.to_screen(pane, c.x + inset(&c), c.y + y);
             let room = Rect::from_min_size(at, vec2(width, 8000.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room));
             child.set_clip_rect(pane);
@@ -730,7 +798,7 @@ impl App {
     }
 
     fn workspace_buttons(&mut self, ui: &mut egui::Ui, pane: Rect) {
-        let at = Rect::from_min_size(pane.right_bottom() - vec2(230.0, 40.0), vec2(220.0, 30.0));
+        let at = Rect::from_min_size(pane.right_bottom() - vec2(300.0, 40.0), vec2(290.0, 30.0));
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(layout), |ui| {
             if ui.button("Fit all").on_hover_text("Show every card").clicked() {
@@ -740,11 +808,32 @@ impl App {
             if ui.button(percent).on_hover_text("Back to normal size").clicked() {
                 self.workspace.zoom = 1.0;
             }
+            if ui.button("Paste").on_hover_text(paste_hint()).clicked() {
+                self.paste(ui.ctx());
+            }
             if ui.button("Note").on_hover_text("N").clicked() {
                 self.new_note(ui.ctx(), None);
             }
         });
     }
+}
+
+fn source_bar(card: Rect, zoom: f32) -> Rect {
+    card.with_max_x(card.left() + BAR * zoom)
+}
+
+/// A green bar with a triangle that points to the document.
+fn paint_source_bar(painter: &Painter, bar: Rect, zoom: f32) {
+    let corners = egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 };
+    painter.rect_filled(bar, corners, theme::SOURCE);
+    let (c, size) = (bar.center(), vec2(3.5, 6.0) * zoom);
+    let triangle =
+        vec![c + vec2(-size.x, 0.0), c + vec2(size.x, -size.y), c + vec2(size.x, size.y)];
+    painter.add(Shape::convex_polygon(triangle, Color32::WHITE, Stroke::NONE));
+}
+
+fn paste_hint() -> String {
+    format!("Add a copied picture ({COMMAND}+V)")
 }
 
 fn link_dot(r: Rect) -> Pos2 {

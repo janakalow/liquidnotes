@@ -12,7 +12,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     vec2, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, RichText, Stroke,
 };
-use liquidnote_core::{Format, Id, Style};
+use liquidnote_core::{CardKind, Format, Id, Style};
 use std::{ops::Range, sync::Arc};
 
 const BOLD: &str = "bold";
@@ -297,8 +297,11 @@ impl App {
                             ui.label(RichText::new(hint).small().color(theme::MUTED));
                             return;
                         }
-                        let hint = "Write, or select words to format (Enter)";
-                        if ui.button("Edit").on_hover_text(hint).clicked() {
+                        let (name, hint) = match self.project.card(id).map(|c| &c.kind) {
+                            Some(CardKind::Picture(_)) => ("Caption", "Write under it (Enter)"),
+                            _ => ("Edit", "Write, or select words to format (Enter)"),
+                        };
+                        if ui.button(name).on_hover_text(hint).clicked() {
                             self.workspace.edit_selected(&self.project);
                         }
                         let source = self.project.card(id).and_then(|c| c.source()).cloned();

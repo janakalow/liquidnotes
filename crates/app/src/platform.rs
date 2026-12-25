@@ -1,5 +1,7 @@
 //! Everything that differs between Windows and Mac belongs in this file.
 
+use crate::pictures;
+use liquidnote_core::Picture;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "LiquidNote";
@@ -42,6 +44,37 @@ pub fn save_as(kind: &str, extension: &str, name: &str) -> Option<PathBuf> {
         .set_file_name(format!("{name}.{extension}"))
         .save_file()
         .map(|p| if p.extension().is_some() { p } else { p.with_extension(extension) })
+}
+
+/// Where the list of recent projects is kept.
+pub fn recent_list() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let settings = if cfg!(target_os = "windows") {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
+    };
+    settings.map(|s| s.join(APP_NAME).join("recent.json"))
+}
+
+/// Pictures on the clipboard: copied image files, or one image.
+pub fn clipboard_pictures() -> Vec<Picture> {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else { return vec![] };
+    let files = clipboard.get().file_list().unwrap_or_default();
+    let files: Vec<_> = files
+        .iter()
+        .filter(|f| pictures::is_picture(f))
+        .filter_map(|f| pictures::from_file(f))
+        .collect();
+    if !files.is_empty() {
+        return files;
+    }
+    let image = clipboard.get_image().ok();
+    let picture =
+        image.and_then(|i| pictures::from_pixels(i.width, i.height, i.bytes.into_owned()));
+    picture.into_iter().collect()
 }
 
 /// For failures before there is a window to show them in.

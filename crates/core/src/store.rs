@@ -69,6 +69,16 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_saved_with_the_project() {
+        let mut p = Project::default();
+        let data: Vec<u8> = (0..=255).collect();
+        let i = crate::Picture { width: 2, height: 3, format: "png".into(), data: data.into() };
+        p.add_card(crate::CardKind::Picture(i), 1.0, 2.0, 3.0);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
     fn a_moved_folder_still_finds_its_pdfs() {
         let root = std::env::temp_dir().join(format!("liquidnote-test-{}", std::process::id()));
         let (a, b) = (root.join("a"), root.join("b"));

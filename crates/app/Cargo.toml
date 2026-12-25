@@ -9,3 +9,5 @@ liquidnote-pdf = { path = "../pdf" }
 eframe = "0.38"
 egui_system_font_provider = "0.38"
 rfd = "0.18"
+arboard = "3.7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
