@@ -55,9 +55,12 @@ fn main() {
     }
     log_problems();
     let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"));
+    let icon = icon.unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(platform::APP_NAME)
+            .with_icon(icon)
             .with_maximized(true)
             // For when the window is no longer maximised.
             .with_inner_size([1400.0, 880.0])

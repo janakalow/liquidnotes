@@ -1,5 +1,6 @@
 #!/bin/sh
-# Cross-compile for Windows and zip the app together with PDFium.
+# Cross-compile for Windows, and put the app and PDFium in an installer and in
+# a zip. Needs wixl for the installer.
 set -eu
 cd "$(dirname "$0")/.."
 target=x86_64-pc-windows-gnu
@@ -17,4 +18,8 @@ cp dist/pdfium/LICENSE "$out/licenses/pdfium-binaries.txt"
 cp crates/app/assets/Ubuntu-LICENCE.txt "$out/licenses/Ubuntu-font.txt"
 cp dist/pdfium/licenses/* "$out/licenses/"
 (cd dist && rm -f LiquidNote-windows.zip && python3 -m zipfile -c LiquidNote-windows.zip LiquidNote)
-ls -l dist/LiquidNote-windows.zip
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+python3 scripts/windows-installer.py "$out" "$version" > dist/LiquidNote.wxs
+rm -f dist/LiquidNote-*.msi
+wixl --arch x64 -o "dist/LiquidNote-$version.msi" dist/LiquidNote.wxs
+ls -l "dist/LiquidNote-$version.msi" dist/LiquidNote-windows.zip

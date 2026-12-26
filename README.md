@@ -19,7 +19,9 @@ PDFium is a separate library file that sits next to the program: `pdfium.dll` on
     cargo run --release -- "some paper.pdf"
     cargo test --workspace
 
-From Linux, `scripts/package-windows.sh` cross-compiles for Windows and makes a zip that includes PDFium. It needs the Rust target `x86_64-pc-windows-gnu` and mingw-w64.
+From Linux, `scripts/package-windows.sh` cross-compiles for Windows and makes an `.msi` installer and a zip, both with PDFium. It needs the Rust target `x86_64-pc-windows-gnu`, mingw-w64, wixl and Python 3.
+
+The installer is for one person and needs no administrator. It replaces an older version only if the version in `Cargo.toml` has gone up. `scripts/windows-installer.py` describes what it does. Neither the installer nor the program is signed yet, so Windows warns about them.
 
 ## Porting to a Mac
 
