@@ -51,6 +51,8 @@ pub struct DocState {
     scroll_x: f32,
     /// Screen points per PDF point; 0 until the pane's width is known.
     zoom: f32,
+    /// How wide the pane was when the pages were last fitted to it.
+    fitted: f32,
     jump: Option<Anchor>,
     flash: Option<(Anchor, f64)>,
     /// Where the pages were last drawn, while the document is in view.
@@ -319,20 +321,21 @@ impl App {
     }
 
     fn pages(&mut self, ui: &mut egui::Ui, id: Id) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, whole) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        // Beside the open list, the outermost part belongs to the list's edge.
+        let edge = if self.settings.show_list { theme::EDGE } else { 0.0 };
+        let inner = rect.with_min_x(rect.left() + edge);
+        let response = ui.interact(inner, whole.id.with("pages"), Sense::click_and_drag());
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let height = rect.height();
         {
             let d = self.docs.get_mut(&id).unwrap();
-            if d.zoom == 0.0 {
-                let fit = (rect.width() - STRIP - 24.0) / d.widest();
-                d.zoom = fit.clamp(MIN_ZOOM, 2.0);
-            }
             if self.focus == Focus::Off {
                 d.revealed.clear();
             }
         }
+        self.fit_width(id, rect);
         self.relayout(id, height, 0.5);
         if self.docs[&id].jump.is_some() {
             self.finish_jump(id, height, now);
@@ -358,6 +361,26 @@ impl App {
         self.selection_bar(&ctx, id, frame);
     }
 
+    /// Whenever the pane has another width, make the pages fill it, and leave
+    /// what is at its top there. Zooming by hand lasts until then.
+    fn fit_width(&mut self, id: Id, rect: egui::Rect) {
+        let d = self.docs.get_mut(&id).unwrap();
+        if d.zoom != 0.0 && (d.fitted - rect.width()).abs() < 0.5 {
+            return;
+        }
+        let first = d.zoom == 0.0;
+        let top = d.layout.to_doc(d.scroll);
+        // Even the widest pages must fit, so this may go below MIN_ZOOM.
+        d.zoom = ((rect.width() - STRIP - 24.0) / d.widest()).clamp(0.05, MAX_ZOOM);
+        d.fitted = rect.width();
+        d.scroll_x = 0.0;
+        if !first {
+            self.relayout(id, rect.height(), 0.0);
+            let d = self.docs.get_mut(&id).unwrap();
+            d.scroll = d.layout.to_view(top);
+        }
+    }
+
     fn wheel(&mut self, ctx: &egui::Context, id: Id, rect: egui::Rect, r: &egui::Response) {
         // Also while a link is being drawn, to reach a point further on.
         let Some(at) = ctx.pointer_hover_pos().filter(|_| r.contains_pointer()) else { return };
@@ -376,7 +399,7 @@ impl App {
             let before = Frame::new(rect, d);
             let (page, x, y) = before.locate(d, at);
             let doc_y = d.offsets[page] + y;
-            d.zoom = (d.zoom * zoom).clamp(MIN_ZOOM, MAX_ZOOM);
+            d.zoom = (d.zoom * zoom).clamp(MIN_ZOOM.min(d.zoom), MAX_ZOOM);
             self.relayout(id, rect.height(), 0.0);
             let d = self.docs.get_mut(&id).unwrap();
             d.scroll = d.layout.to_view(doc_y) - (at.y - rect.top()) / d.zoom;

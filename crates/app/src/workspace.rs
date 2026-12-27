@@ -338,7 +338,10 @@ impl App {
     }
 
     pub fn workspace_pane(&mut self, ui: &mut egui::Ui) {
-        let (pane, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (pane, whole) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        // Leaves room to catch the edges on either side.
+        let inner = pane.shrink2(vec2(theme::EDGE, 0.0));
+        let response = ui.interact(inner, whole.id.with("canvas"), Sense::click_and_drag());
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(pane);
         self.workspace.size = pane.size();

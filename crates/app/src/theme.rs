@@ -36,6 +36,9 @@ colors! {
     button: (238, 241, 242), (55, 61, 68);
 }
 
+/// How far into a pane the edge beside it can still be caught.
+pub const EDGE: f32 = 6.0;
+
 /// Behind a label that floats over other things.
 pub fn label() -> Color32 {
     card().gamma_multiply(0.94)

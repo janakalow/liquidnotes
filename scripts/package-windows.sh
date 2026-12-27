@@ -22,4 +22,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 python3 scripts/windows-installer.py "$out" "$version" > dist/LiquidNote.wxs
 rm -f dist/LiquidNote-*.msi
 wixl --arch x64 -o "dist/LiquidNote-$version.msi" dist/LiquidNote.wxs
-ls -l "dist/LiquidNote-$version.msi" dist/LiquidNote-windows.zip
+# Some mail and chat programs refuse to pass on an .msi by itself.
+(cd dist && rm -f LiquidNote-*-installer.zip &&
+    python3 -m zipfile -c "LiquidNote-$version-installer.zip" "LiquidNote-$version.msi")
+ls -l dist/LiquidNote-*-installer.zip dist/LiquidNote-windows.zip
