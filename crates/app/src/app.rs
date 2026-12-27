@@ -757,6 +757,13 @@ impl App {
         if ctx.text_edit_focused() || self.workspace.editing.is_some() {
             return;
         }
+        // In a text box these select words, so they are not taken there.
+        if shifted(Key::ArrowLeft) {
+            self.show_list(ctx, !self.settings.show_list);
+        }
+        if shifted(Key::ArrowRight) {
+            self.show_workspace_list(ctx, !self.settings.show_workspaces);
+        }
         if shifted(Key::Z) || command(Key::Y) {
             self.step_history(false);
         }
@@ -857,12 +864,12 @@ impl App {
                 });
                 ui.separator();
                 let list = if self.settings.show_list { "Hide PDF list" } else { "Show PDF list" };
-                if item(ui, list, "F9".into()) {
+                if item(ui, list, format!("{COMMAND}+Shift+Left")) {
                     self.show_list(&ctx, !self.settings.show_list);
                 }
                 let shown = self.settings.show_workspaces;
                 let list = if shown { "Hide workspaces" } else { "Show workspaces" };
-                if item(ui, list, "F8".into()) {
+                if item(ui, list, format!("{COMMAND}+Shift+Right")) {
                     self.show_workspace_list(&ctx, !shown);
                 }
                 if item(ui, "Preferences...", format!("{COMMAND}+,")) {
@@ -1003,7 +1010,10 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Fold pages away", "Drag down the strip on the left edge; click a fold to open it"),
         ("Show more or less in Focus", format!("{ALT}+wheel")),
         line("Change the order of documents", "Drag them up or down the list"),
-        line("Hide or show the list", "The round button on its edge, or F9"),
+        (
+            "Hide or show the list",
+            format!("The round button on its edge, {COMMAND}+Shift+Left or F9"),
+        ),
         line("Read several together", "Drag a document from the list onto the pages"),
         head("In the workspace"),
         line("Write a note", "Double-click an empty spot, or press N"),
@@ -1024,7 +1034,10 @@ fn help_lines() -> Vec<(&'static str, String)> {
         line("Add one, or go to another", "The list on the right"),
         line("Rename or delete one", "The three dots beside its name"),
         line("Move cards to another", "Drag them onto its name"),
-        line("Hide or show the list", "The round button on its edge, or F8"),
+        (
+            "Hide or show the list",
+            format!("The round button on its edge, {COMMAND}+Shift+Right or F8"),
+        ),
         head("Everywhere"),
         ("Zoom", format!("{COMMAND}+wheel")),
         ("Close the project", format!("{COMMAND}+W")),

@@ -2,6 +2,7 @@
 
 use crate::{
     app::{App, Drag},
+    platform::COMMAND,
     theme,
 };
 use eframe::egui::{
@@ -281,7 +282,8 @@ impl App {
 
         let open = self.settings.show_workspaces;
         let at = pos2(pane.right() - inside(open), y);
-        let hint = if open { "Hide the workspaces (F8)" } else { "Show the workspaces (F8)" };
+        let verb = if open { "Hide" } else { "Show" };
+        let hint = format!("{verb} the workspaces ({COMMAND}+Shift+Right)");
         if round_button(ui, "workspaces", at, open).on_hover_text(hint).clicked() {
             self.show_workspace_list(ui.ctx(), !open);
         }
@@ -289,7 +291,8 @@ impl App {
         let Some(left) = left else { return };
         let open = self.settings.show_list;
         let at = pos2(left + inside(open), y);
-        let hint = if open { "Hide the documents (F9)" } else { "Show the documents (F9)" };
+        let verb = if open { "Hide" } else { "Show" };
+        let hint = format!("{verb} the documents ({COMMAND}+Shift+Left)");
         if round_button(ui, "documents", at, !open).on_hover_text(hint).clicked() {
             self.show_list(ui.ctx(), !open);
         }
