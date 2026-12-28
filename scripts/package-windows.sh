@@ -16,6 +16,7 @@ cp "target/$target/release/liquidnote.exe" "$out/LiquidNote.exe"
 cp dist/pdfium/bin/pdfium.dll "$out/"
 cp dist/pdfium/LICENSE "$out/licenses/pdfium-binaries.txt"
 cp crates/app/assets/Ubuntu-LICENCE.txt "$out/licenses/Ubuntu-font.txt"
+cp crates/core/reed-solomon-LICENSE.txt "$out/licenses/reed-solomon-simd.txt"
 cp dist/pdfium/licenses/* "$out/licenses/"
 (cd dist && rm -f LiquidNote-windows.zip && python3 -m zipfile -c LiquidNote-windows.zip LiquidNote)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)

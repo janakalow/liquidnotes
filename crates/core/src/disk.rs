@@ -13,30 +13,47 @@ use std::{
 /// Replace a file, or make a new one. The new contents are written beside it,
 /// put safely on the disk and read back before they take its place.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let fill = |f: &mut File| f.write_all(bytes);
+    write_with(path, fill, |tmp| Ok(fs::read(tmp)? == bytes))
+}
+
+/// The same for contents that are made as they are written. `sound` checks
+/// the new file before it is used.
+pub fn write_with(
+    path: &Path,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    sound: impl FnOnce(&Path) -> io::Result<bool>,
+) -> io::Result<()> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let mut tmp: OsString = path.as_os_str().to_owned();
     tmp.push(format!(".{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Relaxed)));
     let tmp = Path::new(&tmp);
-    let done = fill(tmp, bytes).and_then(|()| replace(tmp, path));
+    let new = || {
+        let mut f = File::create(tmp)?;
+        fill(&mut f)?;
+        sync(&f)?;
+        drop(f);
+        if !sound(tmp)? {
+            return Err(io::Error::other("the disk did not keep what was written"));
+        }
+        replace(tmp, path)
+    };
+    let done = new();
     if done.is_err() {
         let _ = fs::remove_file(tmp);
     }
     done
 }
 
-fn fill(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = File::create(tmp)?;
-    f.write_all(bytes)?;
+/// Put what was written safely on the disk.
+pub fn sync(f: &File) -> io::Result<()> {
     match f.sync_all() {
         // Some network drives cannot promise this, but can still be used.
-        Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => {}
-        r => r?,
+        Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => {
+            Ok(())
+        }
+        r => r,
     }
-    drop(f);
-    if fs::read(tmp)? != bytes {
-        return Err(io::Error::other("the disk did not keep what was written"));
-    }
-    Ok(())
 }
 
 /// Virus scanners and OneDrive can hold a file for a moment, so try for a while.

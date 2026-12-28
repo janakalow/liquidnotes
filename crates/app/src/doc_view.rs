@@ -298,7 +298,7 @@ impl App {
                     remove = ui.button("Remove it from the project").clicked();
                 });
                 if locate {
-                    self.locate(id);
+                    self.locate(ui.ctx(), id);
                 } else if remove {
                     self.remove_document(id);
                 }

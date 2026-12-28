@@ -1,8 +1,8 @@
 //! Everything that differs between Windows and Mac belongs in this file.
 
 use crate::pictures;
-use liquidnote_core::Picture;
-use std::path::PathBuf;
+use liquidnote_core::{store, Picture};
+use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "LiquidNote";
 
@@ -34,7 +34,7 @@ pub fn pick_pdf() -> Option<PathBuf> {
 
 pub fn pick_project() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("LiquidNote projects", &[liquidnote_core::store::EXTENSION])
+        .add_filter("LiquidNote projects", &[store::EXTENSION, store::OLD_EXTENSION])
         .pick_file()
 }
 
@@ -43,7 +43,25 @@ pub fn save_as(kind: &str, extension: &str, name: &str) -> Option<PathBuf> {
         .add_filter(kind, &[extension])
         .set_file_name(format!("{name}.{extension}"))
         .save_file()
-        .map(|p| if p.extension().is_some() { p } else { p.with_extension(extension) })
+        .map(|p| with_ending(p, extension))
+}
+
+/// The path with the right ending, whatever was typed. The dialog asked about
+/// replacing a file only for the path as typed, so another file never is.
+fn with_ending(path: PathBuf, extension: &str) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)) {
+        return path;
+    }
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let whole = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let old = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(store::OLD_EXTENSION));
+    let name = if old { path.with_extension("") } else { path.clone() };
+    let name = name.file_name().map_or(whole, |n| n.to_string_lossy().into_owned());
+    let numbered = |n: usize| match n {
+        1 => folder.join(format!("{name}.{extension}")),
+        n => folder.join(format!("{name} ({n}).{extension}")),
+    };
+    (1..).map(numbered).find(|p| !p.exists()).unwrap_or(path)
 }
 
 /// Where preferences, recent projects and safety copies are kept.
@@ -73,6 +91,22 @@ pub fn recovery_folder() -> Option<PathBuf> {
 
 pub fn versions_folder() -> Option<PathBuf> {
     settings_folder().map(|f| f.join("Versions"))
+}
+
+/// Where this computer's own copies of PDFs are kept. They can be large, so
+/// this is not among what Windows may carry from one computer to another.
+pub fn library_folder() -> PathBuf {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let data = if cfg!(target_os = "windows") {
+        var("LOCALAPPDATA").map(|d| d.join(APP_NAME))
+    } else if cfg!(target_os = "macos") {
+        settings_folder()
+    } else {
+        var("XDG_DATA_HOME")
+            .or_else(|| var("HOME").map(|h| h.join(".local/share")))
+            .map(|d| d.join(APP_NAME))
+    };
+    data.unwrap_or_else(|| std::env::temp_dir().join(APP_NAME)).join("PDFs")
 }
 
 /// What went wrong inside the app, for finding and fixing it. It stays on
@@ -107,4 +141,26 @@ pub fn show_error(text: &str) {
         .set_title(APP_NAME)
         .set_description(text)
         .show();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_get_the_right_ending_and_replace_nothing_unasked() {
+        let dir = std::env::temp_dir().join(format!("liquidnote-ending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let end = |n: &str| {
+            let p = with_ending(dir.join(n), "lnproj");
+            p.file_name().unwrap().to_string_lossy().into_owned()
+        };
+        assert_eq!(end("a.lnproj"), "a.lnproj");
+        assert_eq!(end("Dr. Smith"), "Dr. Smith.lnproj");
+        assert_eq!(end("a.liquidnote"), "a.lnproj");
+        std::fs::write(dir.join("a.lnproj"), "").unwrap();
+        assert_eq!(end("a.LNPROJ"), "a.LNPROJ");
+        assert_eq!(end("a"), "a (2).lnproj");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

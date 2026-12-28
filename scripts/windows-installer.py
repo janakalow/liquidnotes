@@ -69,6 +69,7 @@ print(f"""<?xml version="1.0" encoding="utf-8"?>
             </Component>
             <Component Id="Types" Guid="{TYPES}">
             {mark("types")}
+            {value(".lnproj", "LiquidNote.Project")}
             {value(".liquidnote", "LiquidNote.Project")}
             {value("LiquidNote.Project", "LiquidNote project")}
             {value("LiquidNote.Project\\DefaultIcon", "[INSTALLDIR]LiquidNote.exe,0")}

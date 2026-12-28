@@ -172,6 +172,14 @@ fn contents(ctx: &egui::Context, p: &Project, c: &Card) -> Contents {
 
 /// An editor that looks like the card's own text.
 fn frameless(edit: egui::TextEdit<'_>, width: f32) -> egui::TextEdit<'_> {
+    // Otherwise Escape takes the focus before the last words have arrived.
+    let keys = egui::EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        escape: true,
+        ..Default::default()
+    };
+    let edit = edit.event_filter(keys);
     edit.margin(0.0).frame(egui::Frame::NONE).desired_rows(1).desired_width(width)
 }
 
@@ -791,6 +799,7 @@ impl App {
             r.map_or(0..0, |r| r.start.0..r.end.0)
         };
         if ui.input(|i| i.key_pressed(Key::Escape)) {
+            ui.memory_mut(|m| [note_id, quote_id].map(|id| m.surrender_focus(id)));
             self.finish_note();
             return;
         }

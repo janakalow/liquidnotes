@@ -1,11 +1,13 @@
 //! LiquidNote's project model. Nothing here knows about screens, PDF engines
 //! or operating systems, so it is shared unchanged by every platform.
 
+pub mod container;
 pub mod disk;
 pub mod export;
 pub mod fold;
 pub mod format;
 pub mod geom;
+pub mod library;
 pub mod model;
 pub mod picture;
 pub mod recent;
@@ -20,6 +22,7 @@ pub mod versions;
 pub use fold::{FoldLayout, Segment};
 pub use format::{Format, Style};
 pub use geom::Rect;
+pub use library::{Content, Library};
 pub use model::*;
 pub use picture::Picture;
 pub use settings::{LinkColor, Settings};

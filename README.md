@@ -12,6 +12,10 @@ Press F1 in the app for the mouse and keyboard controls.
 | `crates/pdf` | PDF loading, rendering and text on a background thread; PDFium stays in `engine.rs` | No |
 | `crates/app` | The window, document pane and workspace (egui); system differences stay in `platform.rs` | Yes |
 
+## Project files
+
+A project is one binary `.lnproj` file with the notes, pictures and PDFs in it. `crates/core/src/container.rs` describes the blocks it is made of and how damage is found and mended; `store.rs` says what goes into them. Older `.liquidnote` files are still read, but never written.
+
 ## Build and run
 
 PDFium is a separate library file that sits next to the program: `pdfium.dll` on Windows, `libpdfium.dylib` on a Mac. Get it from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases). While developing, set `PDFIUM_DIR` to the folder that holds it.

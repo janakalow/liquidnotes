@@ -40,9 +40,9 @@ impl Copy {
         Ok(Self { path, lock })
     }
 
-    /// `origin` is the project's own file, if it has one.
+    /// The PDFs are not copied. `origin` is the project's own file, if it has one.
     pub fn write(&self, project: &Project, origin: Option<Origin>) -> io::Result<()> {
-        store::save_from(project, &self.path, origin).map(|_| ())
+        store::save_notes(project, &self.path, origin)
     }
 
     /// The work is safe elsewhere, or not wanted.
@@ -53,13 +53,16 @@ impl Copy {
     }
 }
 
+/// Every copy, in use or not.
+pub fn all(folder: &Path) -> Vec<PathBuf> {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    files.map(|f| f.path()).filter(|p| store::is_project(p)).collect()
+}
+
 /// Copies that no running app is using, newest first.
 pub fn left_behind(folder: &Path) -> Vec<PathBuf> {
-    let Ok(files) = fs::read_dir(folder) else { return vec![] };
-    let mut all: Vec<PathBuf> = files
-        .flatten()
-        .map(|f| f.path())
-        .filter(|p| p.extension().is_some_and(|e| e == store::EXTENSION))
+    let mut all: Vec<PathBuf> = all(folder)
+        .into_iter()
         .filter(|p| {
             let lock = File::options().write(true).open(lock_path(p));
             lock.map_or(true, |l| l.try_lock().is_ok())
@@ -88,7 +91,7 @@ mod tests {
         drop(copy);
         assert_eq!(left_behind(&dir), std::slice::from_ref(&path));
         let copy = Copy::take(path.clone()).unwrap();
-        assert_eq!(store::load_copy(&path).unwrap(), (Project::default(), Some(origin)));
+        assert_eq!(store::read_notes(&path).unwrap(), (Project::default(), Some(origin)));
         copy.discard();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(&dir).unwrap();

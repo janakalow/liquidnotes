@@ -1,5 +1,6 @@
 use crate::format::Format;
 use crate::geom::Rect;
+use crate::library::Content;
 use crate::picture::Picture;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -16,8 +17,12 @@ pub const CARD_GAP: f32 = 6.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     pub id: Id,
+    /// Where the file was when it was added. It may have gone since.
     pub path: PathBuf,
     pub title: String,
+    /// The file as it is kept in the project. Unknown if it was never found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Content>,
 }
 
 /// Somewhere in a document: rectangles on one or more pages, in points.
@@ -407,14 +412,24 @@ impl Project {
     }
 
     pub fn add_document(&mut self, path: PathBuf) -> Id {
-        if let Some(d) = self.documents.iter().find(|d| d.path == path) {
+        self.add_pdf(path, None)
+    }
+
+    /// Add a document, unless it is there already. A file that has changed
+    /// since it was added is another document.
+    pub fn add_pdf(&mut self, path: PathBuf, content: Option<Content>) -> Id {
+        let same = |d: &&Document| match (d.content, content) {
+            (Some(a), Some(b)) => a == b,
+            _ => d.path == path,
+        };
+        if let Some(d) = self.documents.iter().find(same) {
             return d.id;
         }
         let id = self.new_id();
         let title = path
             .file_stem()
             .map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned());
-        self.documents.push(Document { id, path, title });
+        self.documents.push(Document { id, path, title, content });
         id
     }
 

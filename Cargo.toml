@@ -3,9 +3,16 @@ resolver = "2"
 members = ["crates/core", "crates/pdf", "crates/app"]
 
 [workspace.package]
-version = "0.14.1"
+version = "0.15.0"
 edition = "2021"
 
 [profile.release]
 strip = true
 lto = "thin"
+
+# Checking and mending files is very slow without this.
+[profile.dev.package]
+sha2 = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+memchr = { opt-level = 3 }
+reed-solomon-simd = { opt-level = 3 }

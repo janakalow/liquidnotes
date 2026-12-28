@@ -12,8 +12,8 @@ use crate::{
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use liquidnote_core::Settings;
 use liquidnote_core::{
-    export, model::PagePart, recent, search, store, Anchor, CardKind, Color, History, Id, Project,
-    Rect, TextPos,
+    export, model::PagePart, recent, search, store, Anchor, CardKind, Color, Document, History, Id,
+    Library, Project, Rect, TextPos,
 };
 use liquidnote_pdf::{Event, PdfService};
 use std::{
@@ -101,6 +101,10 @@ pub struct App {
     /// The file is not as this app left it, and the user must say what to do.
     pub changed_elsewhere: bool,
     pub versions: Option<crate::autosave::Versions>,
+    /// This computer's own copies of the PDFs.
+    pub library: Library,
+    /// What to tell about a file that was damaged or not complete.
+    pub findings: Option<crate::autosave::Findings>,
     /// What to call a project that has no file yet.
     pub title: Option<String>,
     pub started: std::time::Instant,
@@ -148,8 +152,10 @@ pub struct App {
 }
 
 /// Failing to remember a project must not get in the way of using it.
-fn remember(project: &Path) {
+pub fn remember(project: &Path) {
     if let Some(list) = platform::recent_list() {
+        // The new file takes the place of the old one it was made from.
+        let _ = recent::remove(&list, &project.with_extension(store::OLD_EXTENSION));
         let _ = recent::add(&list, project);
     }
 }
@@ -189,6 +195,8 @@ impl App {
             kept_version: false,
             changed_elsewhere: false,
             versions: None,
+            library: crate::autosave::start_library(),
+            findings: None,
             title: None,
             started: std::time::Instant::now(),
             settings,
@@ -223,8 +231,10 @@ impl App {
             help: false,
             shown_title: String::new(),
         };
+        let project = files.iter().any(|f| store::is_project(f));
         app.open_files(ctx, files);
-        app.dirty = false;
+        // Only looking at a PDF is nothing to save.
+        app.dirty &= project;
         app.find_unsaved_work(ctx);
         app
     }
@@ -273,7 +283,7 @@ impl App {
 
     pub fn open_files(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
         let is = |p: &Path, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
-        if let Some(p) = files.iter().find(|p| is(p, store::EXTENSION)) {
+        if let Some(p) = files.iter().find(|p| store::is_project(p)) {
             return self.ask_then(ctx, Next::Open(p.clone()));
         }
         let (pdfs, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| is(p, "pdf"));
@@ -288,12 +298,20 @@ impl App {
         if pdfs.is_empty() {
             return;
         }
-        let first = self.edit(|p| {
-            // Absolute, so the project does not depend on where the app started.
-            pdfs.into_iter()
-                .map(|f| p.add_document(std::path::absolute(&f).unwrap_or(f)))
-                .reduce(|first, _| first)
-        });
+        let mut trouble = None;
+        let pdfs: Vec<_> = pdfs
+            .into_iter()
+            .map(|f| {
+                let content = self.library.put_file(&f).map_err(|e| trouble = Some(e)).ok();
+                // Absolute, so it does not depend on where the app started.
+                (std::path::absolute(&f).unwrap_or(f), content)
+            })
+            .collect();
+        if let Some(e) = trouble {
+            self.say(ctx, format!("A PDF could not be copied into the project yet: {e}"));
+        }
+        let first =
+            self.edit(|p| pdfs.into_iter().map(|(f, c)| p.add_pdf(f, c)).reduce(|first, _| first));
         self.sync_documents();
         if let Some(d) = first {
             self.show(d);
@@ -311,12 +329,18 @@ impl App {
             self.hits.retain(|h| h.doc != d);
         }
         for d in &self.project.documents {
-            self.docs.entry(d.id).or_insert_with(|| {
-                self.pdf.open(d.id, d.path.clone());
-                DocState::default()
-            });
+            if !self.docs.contains_key(&d.id) {
+                self.pdf.open(d.id, self.pdf_path(d));
+                self.docs.insert(d.id, DocState::default());
+            }
         }
         self.check_views();
+    }
+
+    /// The file to read a document from.
+    fn pdf_path(&self, d: &Document) -> PathBuf {
+        let copy = d.content.filter(|c| self.library.has(c)).map(|c| self.library.path(&c));
+        copy.unwrap_or_else(|| d.path.clone())
     }
 
     pub fn replace_project(
@@ -338,6 +362,7 @@ impl App {
         self.print = None;
         self.kept_version = false;
         self.changed_elsewhere = false;
+        self.findings = None;
         self.title = None;
         self.history = History::default();
         self.dirty = false;
@@ -385,12 +410,10 @@ impl App {
             Next::Recover(path) => self.recover(ctx, path),
             Next::Version { version, project } => self.open_version(ctx, &version, &project),
             Next::New => self.replace_project(ctx, Project::default(), None),
-            Next::Open(path) => match store::open(&path) {
-                Ok((p, print)) => {
+            Next::Open(path) => match store::open(&path, &self.library, None) {
+                Ok(o) => {
                     let path = std::path::absolute(&path).unwrap_or(path);
-                    remember(&path);
-                    self.replace_project(ctx, p, Some(path));
-                    self.print = Some(print);
+                    self.show_opened(ctx, o, path);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                     let path = std::path::absolute(&path).unwrap_or(path);
@@ -418,9 +441,13 @@ impl App {
                 None => return false,
             },
         };
-        match self.write_file(&path) {
-            Ok(()) => {
-                self.say(ctx, format!("Saved to {}", path.display()));
+        match self.write_file(&path, false) {
+            Ok(absent) => {
+                let mut text = format!("Saved to {}", path.display());
+                if !absent.is_empty() {
+                    text = format!("Saved without {}, not found.", absent.join(", "));
+                }
+                self.say(ctx, text);
                 remember(&path);
                 self.drop_copy();
                 self.path = Some(path);
@@ -510,15 +537,24 @@ impl App {
     }
 
     /// Point a document whose file has moved at its new place.
-    pub fn locate(&mut self, doc: Id) {
+    pub fn locate(&mut self, ctx: &egui::Context, doc: Id) {
         let Some(path) = platform::pick_pdf() else { return };
+        let content = match self.library.put_file(&path) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                self.say(ctx, format!("The PDF could not be copied into the project yet: {e}"));
+                None
+            }
+        };
         self.edit(|p| {
             if let Some(d) = p.documents.iter_mut().find(|d| d.id == doc) {
-                d.path = path.clone();
+                (d.path, d.content) = (path, content);
             }
         });
         self.pdf.close(doc);
-        self.pdf.open(doc, path);
+        if let Some(d) = self.project.document(doc) {
+            self.pdf.open(doc, self.pdf_path(d));
+        }
         self.docs.insert(doc, DocState::default());
     }
 
@@ -1080,7 +1116,10 @@ impl App {
         if !dropped.is_empty() {
             self.open_files(ctx, dropped);
         }
-        let choosing = self.deleting.is_some() || self.changed_elsewhere || self.versions.is_some();
+        let choosing = self.deleting.is_some()
+            || self.changed_elsewhere
+            || self.versions.is_some()
+            || self.findings.is_some();
         if self.asking.is_none()
             && !self.show_preferences
             && !choosing
@@ -1150,6 +1189,7 @@ impl App {
         self.preferences(ctx);
         self.offer_unsaved_work(ctx);
         self.choose_version(ctx);
+        self.show_findings(ctx);
         self.settle_change(ctx);
         self.autosave(ctx);
         self.images.end_frame(&self.pdf);

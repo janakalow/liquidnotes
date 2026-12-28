@@ -2,15 +2,15 @@
 //! stops, and earlier versions of saved projects.
 
 use crate::{
-    app::{name_of, App, Next},
+    app::{name_of, remember, App, Next},
     platform, theme,
 };
 use eframe::egui::{self, RichText};
 use liquidnote_core::{
-    disk, recovery,
-    store::{self, Origin},
+    recovery,
+    store::{self, Opened, Origin, Report},
     versions::{self, Version},
-    Project,
+    Library, Project,
 };
 use std::{
     io,
@@ -60,6 +60,24 @@ pub struct Versions {
     /// Why they are offered, if the project itself could not be opened.
     damaged: Option<String>,
     list: Vec<Version>,
+}
+
+/// What was wrong with a file that was opened, for telling the user once.
+pub struct Findings {
+    file: PathBuf,
+    report: Report,
+}
+
+/// The library, without what neither a project nor a safety copy uses.
+pub fn start_library() -> Library {
+    let copies = platform::recovery_folder().map(|f| recovery::all(&f)).unwrap_or_default();
+    // If one cannot be read, there is no telling what it needs.
+    let needed: Option<Vec<Project>> =
+        copies.iter().map(|c| store::read_notes(c).ok().map(|n| n.0)).collect();
+    let needed = needed.map(|n| {
+        n.iter().flat_map(|p| &p.documents).filter_map(|d| Some(d.content?.hash)).collect()
+    });
+    Library::start(platform::library_folder(), needed.as_ref())
 }
 
 enum Task {
@@ -148,7 +166,7 @@ impl App {
         let Some(folder) = platform::recovery_folder() else { return };
         let found = recovery::left_behind(&folder).into_iter().filter_map(|path| {
             // One that cannot be read is left where it is.
-            let (project, origin) = store::load_copy(&path).ok()?;
+            let (project, origin) = store::read_notes(&path).ok()?;
             let changed = path.metadata().and_then(|m| m.modified()).ok()?;
             let age = ago(SystemTime::now().duration_since(changed).unwrap_or_default());
             let text = match origin {
@@ -172,29 +190,136 @@ impl App {
         self.dirty || writing
     }
 
-    /// Write the project to a file, without losing what is there now.
-    pub fn write_file(&mut self, path: &Path) -> Result<(), NotSaved> {
-        let old = match std::fs::read(path) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(NotSaved::Failed(e)),
-        };
+    /// Write the project to a file, without losing what is there now, and
+    /// return the PDFs that could not be found. See `store::save` for `quick`.
+    pub fn write_file(&mut self, path: &Path, quick: bool) -> Result<Vec<String>, NotSaved> {
+        let there = store::print(path).map_err(NotSaved::Failed)?;
         let same = self.path.as_deref() == Some(path);
-        if let (true, Some(print), Some(old)) = (same, self.print, &old) {
-            if disk::fingerprint(old) != print {
-                return Err(NotSaved::ChangedElsewhere);
-            }
+        if same && there.is_some() && there != self.print {
+            return Err(NotSaved::ChangedElsewhere);
         }
-        if let (Some(old), Some(folder)) = (&old, platform::versions_folder()) {
+        if let (Some(_), Some(folder)) = (there, platform::versions_folder()) {
             // The first save after opening always keeps what was there before.
             let always = !same || !self.kept_version;
+            if !same {
+                // The PDFs of the project that is replaced must stay too.
+                let _ = store::open(path, &self.library, None);
+            }
             // Not being able to keep a version must not stop the save itself.
-            let _ = versions::keep(&folder, path, old, always);
+            let _ = versions::keep(&folder, path, always);
         }
-        let print = store::save(&self.project, path).map_err(NotSaved::Failed)?;
-        self.print = Some(print);
+        // PDFs that could not be copied before, or that have come back.
+        for d in self.project.documents.iter_mut().filter(|d| d.content.is_none()) {
+            d.content = self.library.put_file(&d.path).ok();
+        }
+        let saved = store::save(&self.project, path, &self.library, quick);
+        let saved = saved.map_err(NotSaved::Failed)?;
+        self.print = Some(saved.print);
         self.kept_version = true;
-        Ok(())
+        Ok(saved.absent)
+    }
+
+    /// Show a project that was read from a file of its own.
+    pub fn show_opened(&mut self, ctx: &egui::Context, o: Opened, path: PathBuf) {
+        let name = stem(&path);
+        let home = path.with_extension(store::EXTENSION);
+        self.replace_project(ctx, o.project, None);
+        let told = Report { repaired: false, ..o.report.clone() };
+        if !o.report.lost.is_empty() {
+            // The damaged file stays, in case something else can read more.
+            self.title = Some(format!("{name} (recovered)"));
+            self.dirty = true;
+        } else if !o.old {
+            remember(&path);
+            self.path = Some(path.clone());
+            self.print = Some(o.print);
+            // Saving makes the file sound again.
+            self.dirty = o.report.repaired;
+        } else if home.exists() {
+            self.title = Some(name);
+            self.dirty = true;
+            self.say(
+                ctx,
+                "This is the old .liquidnote file. There is a newer .lnproj file with the same \
+                 name beside it.",
+            );
+        } else {
+            self.path = Some(home);
+            self.dirty = true;
+            self.say(
+                ctx,
+                "From now on this project is saved as an .lnproj file, with its PDFs inside. The \
+                 old file stays as it is.",
+            );
+        }
+        if o.report.repaired || told != Report::default() {
+            self.findings = Some(Findings { file: path, report: o.report });
+        }
+    }
+
+    /// Tell what was wrong with the file that was just opened.
+    pub fn show_findings(&mut self, ctx: &egui::Context) {
+        // One question at a time.
+        let Some(f) = self.findings.as_ref().filter(|_| self.autosave.found.is_empty()) else {
+            return;
+        };
+        let (name, r) = (stem(&f.file), &f.report);
+        let (mut close, mut versions) = (false, false);
+        let list = |ui: &mut egui::Ui, all: &[String]| {
+            for l in all {
+                ui.label(format!("•  {l}"));
+            }
+            ui.add_space(6.0);
+        };
+        let modal = egui::Modal::new(egui::Id::unique("findings")).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.heading(if !r.lost.is_empty() {
+                format!("“{name}” was damaged, and part of it is lost")
+            } else if r.earlier {
+                format!("The last save of “{name}” was cut short")
+            } else if r.repaired {
+                format!("“{name}” was damaged and has been repaired")
+            } else {
+                format!("Some PDFs of “{name}” are not here")
+            });
+            ui.add_space(4.0);
+            if !r.lost.is_empty() {
+                ui.label("These could not be recovered:");
+                list(ui, &r.lost);
+                ui.label(
+                    "Everything else is here, as a new project for you to save. The damaged file \
+                     stays as it is.",
+                );
+            } else if r.earlier {
+                ui.label(
+                    "This is the save before it. If LiquidNote closed unexpectedly, it also \
+                     offers a safety copy when it starts.",
+                );
+            } else if r.repaired {
+                ui.label("Nothing is lost. Save the project to make its file sound again.");
+            }
+            if !r.missing.is_empty() {
+                ui.label("These PDFs could not be found. Click one in the list to look for it:");
+                list(ui, &r.missing);
+            }
+            if let Some(e) = &r.trouble {
+                ui.label(format!("Some PDFs cannot be shown now: {e}"));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                close = ui.button("OK").clicked();
+                if !r.lost.is_empty() || r.earlier {
+                    versions = ui.button("Earlier versions...").clicked();
+                }
+            });
+        });
+        if versions {
+            let file = f.file.clone();
+            self.show_versions(&file, None);
+        }
+        if versions || close || modal.should_close() {
+            self.findings = None;
+        }
     }
 
     /// Save when work has gone unsaved for as long as the user allows.
@@ -228,10 +353,11 @@ impl App {
             }
             return;
         };
-        match self.write_file(&path) {
+        match self.write_file(&path, true) {
             // Words still being written stay part of an edit to finish.
-            Ok(()) => {
+            Ok(_) => {
                 self.dirty = false;
+                remember(&path);
                 self.drop_copy();
             }
             Err(NotSaved::ChangedElsewhere) => self.changed_elsewhere = true,
@@ -325,12 +451,24 @@ impl App {
 
     pub fn recover(&mut self, ctx: &egui::Context, path: PathBuf) {
         let copy = recovery::Copy::take(path.clone());
-        match (store::load_copy(&path), copy) {
-            (Ok((project, origin)), Ok(copy)) => {
-                let (file, print) = origin.map_or((None, None), |o| (Some(o.path), o.print));
-                self.replace_project(ctx, project, file);
+        let origin = store::read_notes(&path).ok().and_then(|n| n.1);
+        let near = origin.as_ref().map(|o| o.path.as_path());
+        match (store::open(&path, &self.library, near), copy) {
+            (Ok(o), Ok(copy)) => {
+                let (file, print) = match origin {
+                    // Files of the old kind are not written any more.
+                    Some(o) if o.path.extension().is_some_and(|e| e == store::OLD_EXTENSION) => {
+                        (Some(o.path.with_extension(store::EXTENSION)), None)
+                    }
+                    o => o.map_or((None, None), |o| (Some(o.path), o.print)),
+                };
+                self.replace_project(ctx, o.project, file);
                 self.print = print;
                 self.dirty = true;
+                if o.report != Report::default() {
+                    let file = self.path.clone().unwrap_or(path);
+                    self.findings = Some(Findings { file, report: o.report });
+                }
                 self.autosave.copied = Some(self.project.clone());
                 self.autosave.copy = Some(Arc::new(copy));
             }
@@ -391,7 +529,7 @@ impl App {
                 }
                 if ui.button("Replace it with mine").clicked() {
                     self.changed_elsewhere = false;
-                    self.print = None;
+                    self.print = self.path.as_ref().and_then(|p| store::print(p).ok().flatten());
                     self.kept_version = false;
                     self.save(ctx, false);
                 }
@@ -457,9 +595,12 @@ impl App {
     }
 
     pub fn open_version(&mut self, ctx: &egui::Context, version: &Path, project: &Path) {
-        match versions::load(version, project) {
-            Ok(p) => {
-                self.replace_project(ctx, p, None);
+        match versions::load(version, project, &self.library) {
+            Ok(o) => {
+                self.replace_project(ctx, o.project, None);
+                if o.report != Report::default() {
+                    self.findings = Some(Findings { file: project.into(), report: o.report });
+                }
                 self.title = Some(format!("{} (earlier version)", stem(project)));
                 self.dirty = true;
                 self.say(ctx, "This is an earlier version. Save it to keep it.");
