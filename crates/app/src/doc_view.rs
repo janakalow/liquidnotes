@@ -467,6 +467,10 @@ impl App {
             self.drag_doc = Some(id);
             self.active = Some(id);
         }
+        if mine && pressed {
+            // A drag would leave a note or the search box taking the keys.
+            ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
+        }
         if mine && middle {
             self.drag = Some(Drag::PanDocument);
         } else if mine && pressed && self.link_tool {

@@ -731,10 +731,18 @@ impl App {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F9)) {
+        // These work while writing too, although a text box would select a word
+        // with them: a shortcut that depends on the focus seems broken.
+        let toggled = |f, arrow| {
+            ctx.input_mut(|i| {
+                let f = pressed_once(i, Modifiers::NONE, f);
+                pressed_once(i, Modifiers::COMMAND | Modifiers::SHIFT, arrow) || f
+            })
+        };
+        if toggled(Key::F9, Key::ArrowLeft) {
             self.show_list(ctx, !self.settings.show_list);
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F8)) {
+        if toggled(Key::F8, Key::ArrowRight) {
             self.show_workspace_list(ctx, !self.settings.show_workspaces);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
@@ -756,13 +764,6 @@ impl App {
         // formatting bar is clicked. The keys below must not act then.
         if ctx.text_edit_focused() || self.workspace.editing.is_some() {
             return;
-        }
-        // In a text box these select words, so they are not taken there.
-        if shifted(Key::ArrowLeft) {
-            self.show_list(ctx, !self.settings.show_list);
-        }
-        if shifted(Key::ArrowRight) {
-            self.show_workspace_list(ctx, !self.settings.show_workspaces);
         }
         if shifted(Key::Z) || command(Key::Y) {
             self.step_history(false);
@@ -1160,4 +1161,20 @@ impl App {
             self.shown_title = title;
         }
     }
+}
+
+/// Take a key press, and say whether it is a new one. A key that is held down
+/// repeats, which would switch something back and forth.
+fn pressed_once(i: &mut egui::InputState, modifiers: Modifiers, wanted: Key) -> bool {
+    let mut new = false;
+    i.events.retain(|e| match e {
+        egui::Event::Key { key, modifiers: m, pressed: true, repeat, .. }
+            if *key == wanted && m.matches_logically(modifiers) =>
+        {
+            new |= !repeat;
+            false
+        }
+        _ => true,
+    });
+    new
 }
